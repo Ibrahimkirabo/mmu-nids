@@ -1,0 +1,43 @@
+# Simple NIDS Dockerfile
+# Cross-platform deployment
+
+FROM python:3.13-slim
+
+# Set working directory
+WORKDIR /app
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y \
+    curl \
+    gcc \
+    g++ \
+    libpcap-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy requirements
+COPY backend/requirements.txt .
+
+# Install Python dependencies
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Copy application
+COPY backend/ ./backend/
+COPY frontend/ ./frontend/
+
+# Create directories
+RUN mkdir -p data logs models
+
+# Set environment
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONUNBUFFERED=1
+ENV PYTHONPATH=/app
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
+    CMD curl -f http://localhost:8080/api/health || exit 1
+
+# Expose ports
+EXPOSE 8080 3000
+
+# Start both backend and frontend
+CMD ["sh", "-c", "python -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8080 & cd frontend && python -m http.server 3000"]

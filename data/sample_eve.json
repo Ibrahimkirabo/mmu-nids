@@ -1,0 +1,156 @@
+{
+  "events": [
+    {
+      "timestamp": "2026-03-24T14:32:11.123456+0000",
+      "event_type": "alert",
+      "src_ip": "192.168.10.45",
+      "src_port": 54321,
+      "dest_ip": "10.0.0.5",
+      "dest_port": 22,
+      "proto": "TCP",
+      "alert": {
+        "action": "allowed",
+        "gid": 1,
+        "signature_id": 2022275,
+        "rev": 3,
+        "signature": "ET SCAN Potential SSH Scan",
+        "category": "Attempted Information Leak",
+        "severity": 2,
+        "metadata": {
+          "created_at": [2020, 1, 15],
+          "updated_at": [2020, 1, 15]
+        }
+      },
+      "tcp": {
+        "flags": "0x18",
+        "flags_str": "PA",
+        "syn": true,
+        "ack": true
+      },
+      "flow_id": 1234567890123456789,
+      "in_iface": "eth0"
+    },
+    {
+      "timestamp": "2026-03-24T14:33:15.654321+0000",
+      "event_type": "alert",
+      "src_ip": "172.16.1.100",
+      "src_port": 45678,
+      "dest_ip": "10.0.1.50",
+      "dest_port": 445,
+      "proto": "TCP",
+      "alert": {
+        "action": "allowed",
+        "gid": 1,
+        "signature_id": 2020495,
+        "rev": 7,
+        "signature": "ET POLICY SMB Possible NTLMSVEy Windows NTLMSSP Negotiate",
+        "category": "Potential Corporate Privacy Violation",
+        "severity": 1,
+        "metadata": {
+          "created_at": [2019, 9, 26],
+          "updated_at": [2019, 9, 26]
+        }
+      },
+      "tcp": {
+        "flags": "0x02",
+        "flags_str": "S",
+        "syn": true,
+        "ack": false
+      },
+      "flow_id": 1234567890123456790,
+      "in_iface": "eth0"
+    },
+    {
+      "timestamp": "2026-03-24T14:34:22.987654+0000",
+      "event_type": "alert",
+      "src_ip": "10.10.20.30",
+      "src_port": 12345,
+      "dest_ip": "8.8.8.8",
+      "dest_port": 53,
+      "proto": "UDP",
+      "alert": {
+        "action": "allowed",
+        "gid": 1,
+        "signature_id": 2008269,
+        "rev": 8,
+        "signature": "ET DNS Possible DNS Amplification Attack",
+        "category": "Attempted Denial of Service",
+        "severity": 2,
+        "metadata": {
+          "created_at": [2019, 1, 9],
+          "updated_at": [2019, 1, 9]
+        }
+      },
+      "udp": {
+        "src_port": 12345,
+        "dst_port": 53,
+        "length": 512
+      },
+      "flow_id": 1234567890123456791,
+      "in_iface": "eth0"
+    },
+    {
+      "timestamp": "2026-03-24T14:35:30.111222+0000",
+      "event_type": "alert",
+      "src_ip": "192.168.50.75",
+      "src_port": 8765,
+      "dest_ip": "10.0.2.10",
+      "dest_port": 3389,
+      "proto": "TCP",
+      "alert": {
+        "action": "allowed",
+        "gid": 1,
+        "signature_id": 2020383,
+        "rev": 5,
+        "signature": "ET RDP Possible RDP Exploit Remote Desktop Protocol Vulnerability",
+        "category": "Attempted Administrator Privilege Gain",
+        "severity": 1,
+        "metadata": {
+          "created_at": [2019, 5, 20],
+          "updated_at": [2019, 5, 20]
+        }
+      },
+      "tcp": {
+        "flags": "0x18",
+        "flags_str": "PA",
+        "syn": true,
+        "ack": true
+      },
+      "flow_id": 1234567890123456792,
+      "in_iface": "eth0"
+    },
+    {
+      "timestamp": "2026-03-24T14:36:45.333444+0000",
+      "event_type": "alert",
+      "src_ip": "172.16.100.200",
+      "src_port": 23456,
+      "dest_ip": "10.0.3.25",
+      "dest_port": 23,
+      "proto": "TCP",
+      "alert": {
+        "action": "allowed",
+        "gid": 1,
+        "signature_id": 2001254,
+        "rev": 4,
+        "signature": "ET TELNET Possible Telnet Negotiation",
+        "category": "Potential Corporate Privacy Violation",
+        "severity": 3,
+        "metadata": {
+          "created_at": [2018, 12, 3],
+          "updated_at": [2018, 12, 3]
+        }
+      },
+      "tcp": {
+        "flags": "0x02",
+        "flags_str": "S",
+        "syn": true,
+        "ack": false
+      },
+      "flow_id": 1234567890123456793,
+      "in_iface": "eth0"
+    }
+  ],
+  "default_packet_size": 120,
+  "default_failed_logins": 0,
+  "default_connection_rate": 50
+}

@@ -1,0 +1,514 @@
+MOUNTAINS OF THE MOON UNIVERSITY
+Faculty of Science Technology and Innovations
+SYSTEM DESIGN DOCUMENT
+Software-Based Network Intrusion Detection System (NIDS)
+Case Study: Mountains of the Moon University — Directorate of ICT
+Bachelor of Science in Information Technology
+Mountains of the Moon University, Fort Portal, Uganda
+Document Revision History
+Table of Contents
+1. Introduction
+1.1 Purpose of This Document
+This System Design Document (SDD) defines the complete technical architecture and design of the software-based Network Intrusion Detection System (NIDS) proposed for Mountains of the Moon University (MMU), Directorate of ICT. It serves as the authoritative reference for all development, integration, testing, and deployment activities associated with the project.
+The document translates the high-level objectives and methodology of the approved research proposal into concrete design decisions, component specifications, data models, interface designs, and deployment plans. It is intended for use by the developer (Kirabo Ibrahim), the academic supervisor (Muhumuza Solomon), and any technical staff at MMU's Directorate of ICT involved in system deployment and evaluation.
+1.2 Project Background
+Mountains of the Moon University currently relies exclusively on static firewall rules as its primary and sole network security mechanism. No active Network Intrusion Detection System is in place, leaving the university network vulnerable to attacks that bypass or conform to configured firewall rules. The Directorate of ICT operates with a lean technical team, limiting the capacity for manual threat investigation.
+This project develops a software-based NIDS that integrates hybrid detection mechanisms — combining Suricata-based signature detection with adaptive machine learning algorithms — to reduce false positive alert rates by more than 80% compared to traditional untuned systems. The system is accessible via web and mobile interfaces and is designed to be deployable on the existing MikroTik firewall and router infrastructure at MMU.
+1.3 Document Scope
+This SDD covers the following design dimensions:
+System architecture — layered component model and data flow
+Component specifications — detailed design of each functional module
+Database design — entity-relationship model and schema
+Interface design — web dashboard and mobile application structure
+API design — RESTful endpoints and communication contracts
+Deployment architecture — Kali Linux, Docker, and MMU network integration
+Security design — authentication, data protection, and ethical safeguards
+Testing strategy — unit, integration, performance, and user acceptance testing
+The document does not cover intrusion prevention (IPS) functions, endpoint security, physical security controls, or application-layer security beyond network traffic analysis, in alignment with the defined scope in the research proposal.
+1.4 Definitions and Abbreviations
+2. System Overview
+2.1 System Description
+The MMU NIDS is a software-based network security monitoring system deployed in passive listening mode on the university network. It captures network traffic via a SPAN (mirrored) port on the core network switch, analyzes packets in real time through a hybrid detection pipeline, filters false positives using machine learning, and delivers prioritized security alerts to administrators through web and mobile interfaces.
+The system integrates with the existing MikroTik firewall and router infrastructure without disrupting normal network operations. All components are containerized using Docker for portable, reproducible deployment on Kali Linux or any Debian-based Linux platform meeting minimum hardware requirements.
+2.2 Key Design Goals
+False Positive Reduction: Reduce false positive alert rate to ≤5% through ML-based filtering, representing >80% improvement over untuned Snort/Suricata baselines
+High Detection Rate: Maintain ≥90% detection rate for known and novel attack patterns
+Lightweight Deployment: Operate on commodity hardware (4 GB RAM, dual-core CPU) without dedicated security appliances
+Accessible Interfaces: Provide responsive web and mobile dashboards enabling monitoring from any device
+Adaptive Learning: Incorporate administrator feedback to continuously improve ML model accuracy over time
+Seamless Integration: Deploy alongside existing MikroTik firewall via SPAN port with zero disruption to production traffic
+Open Source Stack: Leverage entirely free and open-source tools to eliminate licensing costs
+2.3 System Context and Actors
+The NIDS operates within the MMU Directorate of ICT network environment. The following actors interact with the system:
+3. Architecture Design
+3.1 Architectural Style
+The NIDS adopts a layered microservices architecture with five distinct processing layers. Each layer is independently containerized, communicating through well-defined internal APIs. This design ensures that individual components can be updated, replaced, or scaled without affecting other layers. The architecture follows the principle of separation of concerns: data collection, detection, intelligence, management, and presentation are strictly decoupled.
+3.2 Layered Architecture Model
+The five processing layers, from bottom to top, are:
+3.3 System Architecture Diagram (Textual)
+[ MMU Network Infrastructure ]
+MikroTik Router / Firewall
+|  SPAN / Mirror Port
+v
+┌──────────────────────────────────────────────────────────┐
+│           L1: DATA COLLECTION LAYER                      │
+│  Wireshark/tshark (pcap) ←→ Suricata Passive Capture      │
+└──────────────────────────────────────────────────────────┘
+|  Raw Packets + Flow Metadata
+v
+┌──────────────────────────────────────────────────────────┐
+│           L2: DETECTION ENGINE LAYER                     │
+│  [Suricata Sig Engine] ←→ [Custom Anomaly Engine]         │
+│  Known attack patterns    Statistical baseline deviations  │
+└──────────────────────────────────────────────────────────┘
+|  Candidate Alerts
+v
+┌──────────────────────────────────────────────────────────┐
+│           L3: ML PROCESSING LAYER                        │
+│  Random Forest Classifier → Confidence Scoring            │
+│  False Positive Filter → Feature Store → Retraining Queue │
+└──────────────────────────────────────────────────────────┘
+|  High-Confidence Alerts
+v
+┌──────────────────────────────────────────────────────────┐
+│           L4: ALERT MANAGEMENT LAYER                     │
+│  Aggregation → Deduplication → Prioritization             │
+│  PostgreSQL Persistence → Notification Engine             │
+└──────────────────────────────────────────────────────────┘
+|  REST API
+v
+┌──────────────────────────────────────────────────────────┐
+│           L5: INTERFACE LAYER                            │
+│  [React Web Dashboard]    [React Native Mobile App]       │
+│  Alert Feed, Config UI    Push Alerts, Remote Monitor     │
+└──────────────────────────────────────────────────────────┘
+3.4 Technology Stack Summary
+4. Detailed Component Design
+4.1 L1: Data Collection Layer
+4.1.1 Packet Capture Module
+The packet capture module runs on the Kali Linux host and captures raw network traffic from the SPAN port of the MMU core switch. Two capture mechanisms operate in parallel:
+Wireshark / tshark: The tshark command-line interface (tshark -i <span_interface> -w capture.pcap) provides continuous pcap file rotation. Captured files are written to a ring buffer directory and consumed by the anomaly engine. Wireshark GUI is available for manual forensic inspection during testing and investigation.
+Suricata Passive Capture: Suricata is configured in IDS-only mode (not IPS/inline) with af-packet capture on the mirrored interface. This ensures Suricata processes the same traffic stream for signature matching without any risk of dropping production packets.
+Interface configuration: The SPAN port interface is set to promiscuous mode (ip link set <interface> promisc on) ensuring all frames — including those not addressed to the capture host — are captured. This is standard Kali Linux network configuration and requires no additional drivers.
+4.1.2 Flow Metadata Extractor
+A Python module using Scapy processes incoming packets and extracts bidirectional network flow features. A flow is defined as the 5-tuple (source IP, destination IP, source port, destination port, protocol). For each flow, the following features are computed and stored for ML processing:
+Packet count (forward and backward)
+Total bytes transferred (forward and backward)
+Mean, standard deviation, and maximum packet sizes
+Inter-arrival times (mean and standard deviation)
+TCP flag distribution (SYN, ACK, FIN, RST, PSH, URG counts)
+Flow duration
+Bytes per second and packets per second
+Active and idle time statistics
+These 20+ features align with the NSL-KDD and CICIDS2017 dataset feature sets, ensuring compatibility with pre-trained benchmark models and enabling direct comparison.
+4.2 L2: Detection Engine Layer
+4.2.1 Suricata Signature Detection Engine
+Suricata 7.x is deployed as the primary signature-based detection engine. Configuration is managed through suricata.yaml and covers the following aspects:
+Rule Sets: Emerging Threats Open ruleset is downloaded and updated via suricata-update. Custom local rules can be added to local.rules. Rules are organized by category: malware, scanning, exploit, dos, policy violation.
+Alert Output: Suricata writes alerts to eve.json (Extensible Event Format) — a structured JSON log consumed by the alert management pipeline. The eve.json feed includes timestamp, alert signature, category, severity, source/destination IP and port, and packet metadata.
+Performance Tuning: Multi-threading is configured with worker threads matching available CPU cores. af-packet capture mode is used for kernel-bypass performance. Rule profiling is enabled to identify and optimize slow rules.
+MMU-Specific Whitelisting: Known MMU IP ranges, internal services (e-learning platform, administrative systems), and legitimate scanning tools are whitelisted via suppress directives to reduce environment-specific false positives before reaching the ML layer.
+4.2.2 Custom Anomaly Detection Engine
+A Python-based anomaly engine runs alongside Suricata. It consumes flow feature vectors from the flow metadata extractor and computes anomaly scores based on deviation from established baselines:
+Baseline Establishment: During the initial 2-week deployment period at MMU, the engine operates in learning mode — collecting flow statistics across time windows (hourly, daily, weekly) to build a comprehensive normal behavior profile.
+Anomaly Scoring: For each incoming flow, the engine computes a Mahalanobis distance from the multivariate normal distribution of the baseline. Flows exceeding a configurable threshold are flagged as anomalous candidates.
+Temporal Context: The engine maintains separate baselines for different time-of-day segments (lecture hours, administrative hours, off-hours) to reduce false positives from legitimate usage variation.
+Protocol Baseline: Separate baselines are maintained per protocol (HTTP, HTTPS, DNS, SMTP, SSH) since normal statistical profiles differ significantly across protocol types.
+4.3 L3: ML Processing Layer
+4.3.1 Feature Engineering Pipeline
+Before candidate alerts from L2 are classified by the ML model, the feature engineering pipeline normalizes and enriches the raw flow features:
+Normalization: Min-max scaling is applied to all numerical features using parameters fitted on the training dataset (NSL-KDD + live MMU traffic).
+Categorical Encoding: Protocol names and service identifiers are one-hot encoded.
+Feature Selection: Recursive Feature Elimination (RFE) identifies the 15 most discriminative features to reduce dimensionality and prevent overfitting.
+Feature Store: Processed feature vectors are stored in a lightweight SQLite feature store for retraining purposes.
+4.3.2 Random Forest Classifier
+The primary ML classifier is a Random Forest (RF) model implemented using Scikit-learn. Design choices:
+Estimators: 200 decision trees (n_estimators=200) for stability.
+Max Depth: Constrained to 20 to prevent overfitting while retaining discriminative power.
+Class Weighting: class_weight='balanced' to handle the imbalanced dataset where normal traffic far outnumbers attack traffic.
+Prediction Threshold: Rather than the default 0.5 threshold, a tuned threshold (typically 0.65–0.75) is used to favor precision over recall — reducing false positives at the cost of missing some low-confidence detections.
+Interpretability: RF provides feature importance scores, allowing administrators to understand which traffic features most influenced specific classification decisions.
+4.3.3 Adaptive Retraining Loop
+The core innovation of the ML layer is the adaptive feedback mechanism that enables continuous learning from administrator corrections:
+Feedback Collection: When an administrator marks an alert as a false positive or confirms it as a true positive through the web/mobile interface, this label is stored in the feedback table.
+Retraining Trigger: When the feedback queue accumulates 500+ new labeled samples (or weekly via scheduled job), an automated retraining pipeline is triggered.
+Incremental Training: The model is retrained on the full combined dataset (original training data + all accumulated feedback labels) to prevent catastrophic forgetting.
+Model Validation: Before the new model is deployed, it is validated on a held-out test set. Deployment only proceeds if the new model matches or improves on the current model's F1 score.
+Version Control: Each trained model is saved with a timestamp and version number. Rollback to a previous model version is supported through the configuration interface.
+4.4 L4: Alert Management Layer
+4.4.1 Alert Aggregation and Deduplication
+Raw alerts arriving from the detection pipeline are processed through an aggregation engine before storage:
+Deduplication Window: Identical alerts (same signature, same source IP, same destination IP) occurring within a 60-second window are collapsed into a single alert with a count field, preventing alert floods from repetitive attacks.
+Correlation: Alerts from the same source IP within a 5-minute window are grouped into an incident, enabling administrators to see attack campaigns rather than isolated events.
+Severity Scoring: Each alert is assigned a severity score (1-10) combining Suricata rule priority, ML confidence score, and contextual factors (time of day, source IP reputation).
+4.4.2 Alert Lifecycle Management
+Each alert progresses through a defined lifecycle:
+New: Alert has been generated and not yet reviewed
+Investigating: Administrator has opened the alert for investigation
+Confirmed (True Positive): Administrator has confirmed the alert represents a genuine threat
+False Positive: Administrator has marked the alert as a false positive (feeds ML retraining)
+Resolved: Confirmed alert has been addressed and closed
+4.4.3 Notification Engine
+The notification engine dispatches alerts through multiple channels:
+In-App Notifications: Real-time alerts displayed in the web dashboard via WebSocket connection
+Mobile Push Notifications: Firebase Cloud Messaging (FCM) for high-severity alerts to the mobile app
+Email Alerts: SMTP-based email notifications for Critical (severity ≥8) alerts
+Notification Throttling: A maximum of 10 push notifications per hour per administrator prevents notification fatigue on mobile devices
+4.5 L5: Interface Layer
+4.5.1 REST API
+A Python Flask/Django REST API serves as the interface layer backend. The API is secured with JWT authentication and communicates with L4 to retrieve and update alert data, configuration, and ML model status.
+4.5.2 Web Dashboard
+The React.js web dashboard provides the primary administrative interface with the following views:
+Dashboard Overview: Real-time summary cards (total alerts today, confirmed threats, false positive rate, system status), alert volume timeline chart, top attack types pie chart
+Alert Feed: Filterable, searchable table of all alerts with sorting by severity, time, status; bulk operations (mark as FP, resolve)
+Alert Detail: Full packet trace, detection reasoning, ML confidence score, recommended action, related alerts
+Incident View: Grouped attack campaigns showing correlated alerts from the same source
+Rules Manager: View, enable/disable, and create custom Suricata detection rules
+ML Model Status: Current model version, training date, accuracy metrics, retraining trigger
+Configuration: System settings, notification preferences, whitelist management, user management
+Reports: Downloadable PDF/CSV reports of alert summaries over configurable date ranges
+4.5.3 Mobile Application
+The React Native mobile application provides core monitoring capabilities optimized for smartphone screens:
+Live Alert Feed: Scrollable alert list with severity color coding (Critical=red, High=orange, Medium=yellow, Low=green)
+Alert Quick Actions: Swipe gestures for fast marking as True Positive or False Positive
+Push Notification Handler: Tapping a push notification opens the relevant alert detail
+System Status Widget: One-screen health overview showing detection rate, FP rate, and system uptime
+Offline Support: Recent alerts cached locally for review when connectivity is limited
+5. Database Design
+5.1 Database Management System
+PostgreSQL 15 is used as the primary relational database. PostgreSQL was selected for its robustness, support for JSON columns (for storing variable alert metadata), full-text search capabilities (for alert searching), and mature Python integration via psycopg2. SQLite may be used as a lightweight alternative during initial development and testing phases.
+5.2 Entity-Relationship Overview
+The database schema comprises seven core entities: Alerts, TrafficLogs, DetectionRules, MLModels, AnalystFeedback, SystemConfig, and Users. The central entity is Alert, which references all other entities through foreign key relationships.
+5.3 Table Schemas
+5.3.1 alerts
+5.3.2 detection_rules
+5.3.3 analyst_feedback
+5.3.4 ml_models
+5.3.5 users
+6. API Design
+6.1 API Architecture
+The NIDS exposes a RESTful HTTP API following standard REST conventions. All endpoints return JSON. Authentication uses JWT (JSON Web Tokens) — administrators log in once and receive a token valid for 8 hours. The token must be included in the Authorization: Bearer <token> header for all protected endpoints.
+Base URL: http://<nids_host>:8080/api/v1/
+6.2 API Endpoints
+6.3 Alert Object Schema
+The following JSON structure represents a complete Alert object returned by the API:
+{"id": 1042, "timestamp": "2026-03-15T14:32:11Z", "source_ip": "192.168.10.45",
+"dest_ip": "10.0.0.5", "source_port": 54321, "dest_port": 22, "protocol": "TCP",
+"detection_type": "hybrid", "alert_name": "ET SCAN Nmap Scripting Engine User-Agent",
+"category": "scan", "severity": 7, "ml_confidence": 0.912, "ml_prediction": "true_positive",
+"status": "new", "flow_features": {"pkt_count": 45, "bytes": 2340, "duration": 1.2}}
+7. Deployment Architecture
+7.1 Kali Linux Environment Setup
+The NIDS is developed and initially deployed on Kali Linux, which provides a favorable environment due to its pre-installed security toolset, native support for promiscuous mode networking, and availability of Wireshark, tshark, and network analysis libraries out of the box.
+7.1.1 Prerequisites Installation
+The following tools must be installed or verified on the Kali Linux host before deployment:
+# System update and core dependencies
+sudo apt update && sudo apt upgrade -y
+sudo apt install -y suricata wireshark tshark python3 python3-pip
+sudo apt install -y docker.io docker-compose postgresql-client
+pip3 install scapy scikit-learn tensorflow pandas numpy flask psycopg2
+sudo suricata-update   # Download Emerging Threats rule sets
+7.1.2 SPAN Port Configuration
+At MMU, the NIDS capture host is connected to a dedicated port on the MikroTik core switch configured as a SPAN (mirror) port. On MikroTik RouterOS, port mirroring is configured as follows:
+# MikroTik RouterOS — Port Mirroring Configuration
+/interface ethernet switch
+set mirror-source=ether1 mirror-target=ether8
+# ether8 = port connected to NIDS capture host
+On the Kali Linux capture host, the capture interface is placed in promiscuous mode:
+sudo ip link set eth0 promisc on
+sudo ethtool -K eth0 gro off lro off   # Disable offloading for accurate capture
+7.2 Docker Compose Architecture
+All NIDS services are containerized using Docker and orchestrated with Docker Compose. The following services are defined:
+7.3 Docker Compose File (Condensed)
+version: '3.9'
+services:
+nids-capture:
+image: kalilinux/kali-rolling
+network_mode: host         # Required for raw packet capture
+cap_add: [NET_ADMIN, NET_RAW]
+volumes: [./config/suricata:/etc/suricata, ./data/captures:/captures]
+nids-db:
+image: postgres:15
+environment: {POSTGRES_DB: nids, POSTGRES_PASSWORD: <secret>}
+volumes: [pgdata:/var/lib/postgresql/data]
+nids-api:
+build: ./backend
+ports: ['8080:8080']
+depends_on: [nids-db, nids-redis]
+7.4 Minimum Hardware Requirements
+8. Security Design
+8.1 Authentication and Authorization
+The NIDS web and mobile interfaces are protected by JWT-based authentication. Three role levels control access:
+Admin: Full access — alert management, rule configuration, ML controls, user management
+Analyst: Alert viewing and feedback — cannot modify rules, system config, or user accounts
+Viewer: Read-only dashboard access — suitable for ICT Director or senior oversight roles
+Passwords are hashed using bcrypt with a cost factor of 12. JWT tokens expire after 8 hours. Mobile app tokens use refresh token rotation for extended sessions without compromising security.
+8.2 Data Privacy
+Network traffic data captured from the MMU network may contain personal information (usernames, email headers, browsing patterns). The following controls protect data privacy:
+Packet Content: Only packet headers (IP, TCP/UDP headers, protocol flags) are stored. Application-layer payload content is not persisted to the database.
+IP Anonymization: In reports and exported data, IP addresses are optionally pseudonymized using a one-way hash to support analysis without exposing specific users.
+Data Retention: Alert logs are retained for 90 days. Raw pcap files in the ring buffer are overwritten after 7 days. Configurable retention policies comply with MMU data management policies.
+Access Logging: All administrator actions on the system (alert updates, configuration changes, data exports) are logged to an immutable audit log.
+8.3 NIDS Self-Security
+The NIDS system itself must be protected against compromise:
+The capture interface operates in receive-only mode — it cannot transmit packets onto the production network
+The management interface (web dashboard access) is on a separate VLAN from the capture interface
+Docker container isolation ensures that a compromise of one service cannot directly access other services
+PostgreSQL is not exposed on external interfaces — only the API container can connect to the database
+All inter-service communication within Docker Compose uses an internal bridge network not accessible from outside the host
+9. Testing Strategy
+9.1 Testing Overview
+The NIDS testing strategy follows the three-tier structure defined in the research proposal: unit testing, integration testing, and performance evaluation. All testing is conducted on Kali Linux. Controlled attack simulation uses tools pre-installed on Kali Linux (Nmap, Metasploit, hping3, Hydra) to generate realistic attack traffic in isolated test scenarios.
+9.2 Performance Targets
+9.3 Unit Testing
+Python components are tested using the pytest framework. Target coverage: ≥80% for all modules, ≥95% for the ML classification and alert pipeline modules. Key test suites:
+test_capture.py: Validates packet capture completeness using known pcap replay (tcpreplay)
+test_feature_extraction.py: Validates flow feature extraction against manually computed ground truth for 10 known pcap samples
+test_suricata_engine.py: Validates Suricata alert generation against a curated set of attack pcaps from CICIDS2017
+test_ml_classifier.py: Validates RF model prediction accuracy, precision, recall, and F1 on the NSL-KDD test split
+test_api.py: Validates all REST API endpoints using Postman / pytest-requests
+test_alert_pipeline.py: Validates deduplication, severity scoring, and lifecycle transitions
+9.4 Integration Testing
+Integration testing is conducted in two phases: laboratory testing using simulated traffic, followed by live MMU network deployment testing with written institutional approval.
+9.4.1 Laboratory Phase (Kali Linux VM Network)
+A multi-VM test environment is created on the Kali Linux host using VirtualBox with a virtual switch (internal network) simulating the MMU network topology
+Wireshark captures confirm that all test attack traffic is reaching the NIDS capture interface
+Attack scenarios: Nmap SYN scan, Metasploit exploit attempt, Hydra brute force (SSH), hping3 DoS flood, manual SQL injection HTTP request
+Normal traffic baseline: wget/curl web browsing simulation, SSH legitimate login, file transfer
+9.4.2 Live MMU Deployment Phase
+NIDS deployed via Docker Compose on a dedicated machine connected to the SPAN port of the MMU core switch
+Passive monitoring for minimum 4 weeks to capture varied usage patterns
+Controlled attack simulations conducted in an isolated network segment with prior written authorization from MMU management
+All test traffic clearly documented in attack simulation log with timestamps for correlation with NIDS alerts
+9.5 Baseline Comparison
+To quantify the improvement achieved by the proposed system, a baseline comparison is conducted:
+Baseline System: Snort 3.x configured with default community rule set, no custom tuning
+Both Snort and the MMU NIDS are run simultaneously on the same mirrored traffic stream
+Alert counts, false positive rates, and detection rates are compared across the same 4-week evaluation window
+Improvement is calculated as the percentage reduction in false positive rate between Snort baseline and the MMU NIDS
+9.6 User Acceptance Testing
+User Acceptance Testing (UAT) is conducted with MMU Directorate of ICT staff at the end of the evaluation period:
+Participants: 3–5 ICT staff members with varying technical backgrounds
+Instrument: System Usability Scale (SUS) questionnaire (10 items, 1–5 scale, produces 0–100 score)
+Acceptance Threshold: SUS score ≥70 (classified as 'Good' usability)
+Supplementary Interviews: Semi-structured follow-up questions on alert usefulness, interface clarity, and confidence in the system
+10. Development Plan
+10.1 Development Methodology
+The system is developed using Agile methodology with 2-week sprints. The iterative approach accommodates the experimental nature of ML model development, where training outcomes may require design adjustments. Each sprint concludes with a working, testable increment and a brief review session with the academic supervisor.
+10.2 Sprint Schedule
+10.3 Directory Structure
+mmu-nids/
+├── capture/             # L1: Packet capture scripts (Python/Scapy + Suricata config)
+├── detection/           # L2: Anomaly detection engine
+├── ml/                  # L3: ML training, feature pipeline, models
+│   ├── models/          # Serialized .pkl model files
+│   ├── training/        # Training scripts + dataset management
+│   └── evaluation/      # Model evaluation and benchmarking scripts
+├── backend/             # L4+L5: Flask/Django API + alert management
+│   ├── api/             # REST API routes and controllers
+│   ├── models/          # Database ORM models
+│   └── services/        # Business logic services
+├── frontend/            # React web dashboard
+├── mobile/              # React Native mobile app
+├── database/            # SQL migration scripts + schema
+├── config/              # Suricata config, Docker configs, environment files
+├── tests/               # All test files (pytest + Jest)
+├── docs/                # Documentation and design artefacts
+├── docker-compose.yml   # Full deployment orchestration
+└── README.md            # Setup and deployment guide
+11. Risk Analysis and Mitigation
+12. Conclusion
+This System Design Document presents a comprehensive technical blueprint for the MMU Software-Based Network Intrusion Detection System. The design addresses all three specific objectives of the research proposal through a coherent five-layer architecture that integrates Suricata-based signature detection, custom anomaly detection, and adaptive Random Forest machine learning to achieve the target false positive rate of ≤5% — representing an improvement of more than 80% over untuned baseline systems.
+The design prioritizes practical deployability in the resource-constrained MMU Directorate of ICT environment: the system operates on commodity hardware (4 GB RAM, dual-core CPU), uses exclusively free and open-source tools including the Wireshark installation already in place on Kali Linux, and integrates with the existing MikroTik network infrastructure via SPAN port mirroring without disrupting production operations.
+The adaptive machine learning loop — through which administrator feedback continuously improves the false positive filter — addresses the core research problem of alarm fatigue. Each alert marked as a false positive by an ICT administrator makes the next generation of alerts more accurate, creating a virtuous cycle of improving performance tailored to the specific traffic patterns of the MMU environment.
+The following phase of work proceeds to implementation according to the sprint schedule in Chapter 10, with deployment at MMU's Directorate of ICT targeted for May–June 2026 for live evaluation and user acceptance testing. The document will be updated to reflect any design changes arising from implementation findings, and final performance results will be documented in the dissertation.
+— End of System Design Document —
+Kirabo Ibrahim  |  Mountains of the Moon University  |  March 2026
+Prepared By: | Kirabo Ibrahim  |  Reg No: 2023/U/MMU/BIT/01815
+Supervisor: | Muhumuza Solomon  |  msolomon@mmu.ac.ug
+Document Version: | v1.0
+Date: | March 2026
+Status: | Draft — For Supervisor Review
+Version | Date | Description | Author
+1.0 | March 2026 | Initial system design document — all sections | Kirabo Ibrahim
+Term / Acronym | Definition
+NIDS | Network Intrusion Detection System — monitors network traffic for malicious activity
+IDS | Intrusion Detection System — broader term covering both host-based and network-based detection
+IPS | Intrusion Prevention System — extends IDS to actively block detected threats (out of scope)
+False Positive | Alert generated for legitimate traffic incorrectly classified as malicious
+True Positive | Alert generated for genuine malicious traffic — correctly identified intrusion
+Alarm Fatigue | Desensitization of security staff caused by excessive, inaccurate alerts
+ML | Machine Learning — algorithms that learn patterns from data to make predictions
+RF | Random Forest — ensemble ML algorithm using multiple decision trees
+SVM | Support Vector Machine — ML classifier finding optimal boundary between classes
+SPAN Port | Switched Port Analyzer — mirror port that copies network traffic for monitoring
+Suricata | Open-source multi-threaded IDS/IPS engine used as the signature detection component
+Wireshark | Open-source network protocol analyzer used for traffic capture and analysis
+Docker | Container platform enabling portable, isolated application deployment
+API | Application Programming Interface — programmatic interface between system components
+SUS | System Usability Scale — standardized usability evaluation instrument
+NSL-KDD | Benchmark intrusion detection dataset used for ML model training and evaluation
+CICIDS | Canadian Institute for Cybersecurity Intrusion Detection Evaluation Dataset
+MMU | Mountains of the Moon University
+ICT | Information and Communications Technology
+DSR | Design Science Research — research methodology for creating and evaluating artifacts
+Actor | Role | Primary Interactions
+Network Administrator | Primary operator | Monitors alerts, investigates incidents, provides feedback on alert accuracy, configures detection rules
+ICT Director | Senior overseer | Reviews summary dashboards, receives high-severity notifications, approves system configuration changes
+Developer / Maintainer | System owner | Updates ML models, manages rule sets, performs system maintenance and upgrades
+MMU Network Infrastructure | Data source | Provides mirrored traffic via SPAN port; MikroTik router and firewall
+External Threat Actors | Adversaries (indirect) | Generate malicious traffic patterns that the NIDS must detect
+Layer | Name | Responsibility
+L1 | Data Collection Layer | Captures raw network packets from the SPAN port using Wireshark (tshark) and Suricata in passive mode; forwards raw packet data and flow metadata to the detection layer
+L2 | Detection Engine Layer | Parallel detection pipeline: (a) Suricata signature-based engine matching against Emerging Threats rule sets; (b) Custom anomaly engine computing statistical deviations from established traffic baselines
+L3 | ML Processing Layer | Receives candidate alerts from L2; applies trained Random Forest classifier to re-score each alert; discards predicted false positives; outputs high-confidence alerts with confidence scores
+L4 | Alert Management Layer | Aggregates, deduplicates, prioritizes, and persists confirmed alerts; manages alert lifecycle; triggers notifications; incorporates analyst feedback for ML retraining queue
+L5 | Interface Layer | Exposes alert data and system controls via RESTful API; serves React web dashboard and React Native mobile application to administrators
+Component | Technology | Notes
+Traffic Capture | Wireshark (tshark CLI) / Suricata | Kali Linux native; Wireshark already installed by user
+Signature Detection | Suricata 7.x | Multi-threaded IDS engine; Emerging Threats rule sets
+Anomaly Detection | Python 3.11 + Scikit-learn | Custom anomaly scoring on flow statistics
+ML Framework | Scikit-learn / TensorFlow 2.x | Random Forest primary; Neural Net optional extension
+Feature Extraction | Python Scapy + custom scripts | Packet-level and flow-level feature engineering
+Backend API | Python Flask / Django REST | RESTful API exposing detection results and config
+Web Dashboard | React.js + Tailwind CSS | Responsive SPA for alert management
+Mobile Interface | React Native | Cross-platform mobile app for remote monitoring
+Database | PostgreSQL 15 | Structured alert, traffic log, and config storage
+Time-Series Store | InfluxDB (optional) | High-frequency traffic metrics if needed
+Containerization | Docker + Docker Compose | Portable, reproducible deployment on Kali Linux
+Orchestration | Docker Compose | Multi-container management for all services
+Testing — Unit | pytest (Python) / Jest (JS) | Component-level test coverage ≥80%
+Testing — Traffic | Wireshark, tshark, tcpreplay | Replay captured pcap files for controlled testing
+Attack Simulation | Kali Linux built-in tools | Nmap, Metasploit, hping3 for test attack generation
+CI/CD | GitHub Actions (optional) | Automated test and build pipeline
+Documentation | Markdown + Swagger/OpenAPI | API documentation and developer guides
+OS / Platform | Kali Linux (Debian-based) | Primary development and deployment environment
+Column | Type | Constraints | Description
+id | BIGSERIAL | PRIMARY KEY | Auto-incrementing alert identifier
+timestamp | TIMESTAMPTZ | NOT NULL | Time of alert generation (UTC)
+source_ip | INET | NOT NULL | Source IP address of suspicious traffic
+dest_ip | INET | NOT NULL | Destination IP address
+source_port | INTEGER | NULL | Source TCP/UDP port
+dest_port | INTEGER | NULL | Destination TCP/UDP port
+protocol | VARCHAR(10) | NOT NULL | Network protocol (TCP/UDP/ICMP/DNS)
+detection_type | VARCHAR(20) | NOT NULL | signature | anomaly | hybrid
+rule_id | BIGINT | FK → detection_rules | Suricata rule that triggered alert
+alert_name | VARCHAR(255) | NOT NULL | Human-readable alert name
+category | VARCHAR(100) | NOT NULL | Attack category (malware/scan/exploit/dos/policy)
+severity | SMALLINT | NOT NULL, 1-10 | Computed severity score
+ml_confidence | NUMERIC(5,4) | NULL | ML classifier confidence (0.0–1.0)
+ml_prediction | VARCHAR(20) | NULL | ML prediction: true_positive | false_positive
+status | VARCHAR(20) | NOT NULL, DEFAULT 'new' | Alert lifecycle status
+incident_id | BIGINT | FK → incidents, NULL | Associated incident group
+packet_metadata | JSONB | NULL | Raw packet header data
+flow_features | JSONB | NULL | Extracted flow feature vector
+created_at | TIMESTAMPTZ | NOT NULL, DEFAULT NOW() | Record creation timestamp
+updated_at | TIMESTAMPTZ | NOT NULL, DEFAULT NOW() | Record last update timestamp
+resolved_by | INTEGER | FK → users, NULL | User who resolved the alert
+Column | Type | Description
+id | BIGSERIAL PK | Rule identifier
+rule_sid | INTEGER UNIQUE | Suricata rule SID number
+rule_text | TEXT NOT NULL | Full Suricata rule string
+category | VARCHAR(100) | Rule category (malware, scan, exploit, dos, policy)
+severity | SMALLINT 1-3 | Suricata rule priority: 1=high, 2=medium, 3=low
+source | VARCHAR(50) | Rule origin: emerging-threats | local | custom
+enabled | BOOLEAN DEFAULT TRUE | Whether rule is active
+fp_count | INTEGER DEFAULT 0 | Count of false positives generated by this rule
+tp_count | INTEGER DEFAULT 0 | Count of confirmed true positives for this rule
+last_updated | TIMESTAMPTZ | When the rule was last modified
+Column | Type | Description
+id | BIGSERIAL PK | Feedback record identifier
+alert_id | BIGINT FK → alerts | Alert being labeled
+analyst_id | INTEGER FK → users | Analyst providing feedback
+label | VARCHAR(20) NOT NULL | true_positive | false_positive
+notes | TEXT NULL | Optional analyst notes on the decision
+used_in_training | BOOLEAN DEFAULT FALSE | Whether this feedback has been included in model retraining
+created_at | TIMESTAMPTZ | Timestamp of feedback submission
+Column | Type | Description
+id | SERIAL PK | Model version identifier
+version | VARCHAR(20) NOT NULL | Version string (e.g., v1.0, v1.1)
+algorithm | VARCHAR(50) | Algorithm used: random_forest | svm | neural_net
+trained_at | TIMESTAMPTZ | Training completion timestamp
+training_samples | INTEGER | Number of samples used in training
+accuracy | NUMERIC(5,4) | Overall accuracy on held-out test set
+precision_score | NUMERIC(5,4) | Precision on test set
+recall_score | NUMERIC(5,4) | Recall on test set
+f1_score | NUMERIC(5,4) | F1 score on test set
+false_positive_rate | NUMERIC(5,4) | FP rate on test set
+model_file_path | VARCHAR(500) | Path to serialized model file (.pkl)
+is_active | BOOLEAN DEFAULT FALSE | Whether this is the currently deployed model
+notes | TEXT NULL | Notes about training conditions or changes
+Column | Type | Description
+id | SERIAL PK | User identifier
+username | VARCHAR(100) UNIQUE NOT NULL | Login username
+email | VARCHAR(255) UNIQUE NOT NULL | Email address for notifications
+password_hash | VARCHAR(255) NOT NULL | bcrypt-hashed password
+role | VARCHAR(20) NOT NULL | admin | analyst | viewer
+is_active | BOOLEAN DEFAULT TRUE | Whether account is active
+fcm_token | VARCHAR(500) NULL | Firebase token for mobile push notifications
+last_login | TIMESTAMPTZ NULL | Last successful login timestamp
+created_at | TIMESTAMPTZ | Account creation timestamp
+Method | Endpoint | Description
+GET | /api/alerts | Retrieve paginated list of all alerts with optional filters
+GET | /api/alerts/{id} | Retrieve full detail for a single alert by ID
+PATCH | /api/alerts/{id} | Update alert status (new / investigating / confirmed / resolved / fp)
+POST | /api/alerts/{id}/feedback | Submit analyst feedback: true_positive or false_positive
+GET | /api/stats/summary | Dashboard summary: counts by severity, FP rate, detection rate
+GET | /api/stats/timeline | Hourly/daily alert volume for dashboard timeline chart
+GET | /api/rules | List all active Suricata detection rules
+POST | /api/rules | Create a new custom detection rule
+PUT | /api/rules/{id} | Update an existing detection rule
+DELETE | /api/rules/{id} | Disable or remove a detection rule
+GET | /api/ml/status | ML model status: last trained, accuracy, version
+POST | /api/ml/retrain | Trigger manual ML model retraining with latest feedback data
+GET | /api/system/status | System health: all services running, CPU/RAM, packet loss
+GET | /api/system/config | Retrieve current system configuration
+PUT | /api/system/config | Update system configuration settings
+POST | /api/auth/login | Authenticate user and return JWT token
+POST | /api/auth/logout | Invalidate current JWT session token
+Service Name | Base Image | Exposed Port | Description
+nids-capture | kalilinux/kali-rolling | Internal | Packet capture: tshark + Suricata + flow extractor
+nids-detection | python:3.11-slim | Internal | Anomaly engine + ML classifier + alert pipeline
+nids-api | python:3.11-slim | 8080 | Flask/Django REST API server
+nids-web | node:20-alpine | 3000 | React web dashboard (served by Nginx)
+nids-db | postgres:15 | 5432 (internal) | PostgreSQL alert and configuration database
+nids-redis | redis:7 | 6379 (internal) | Message queue for alert pipeline + session cache
+nids-nginx | nginx:1.25 | 80, 443 | Reverse proxy routing web and API traffic
+Component | Minimum | Recommended
+Processor | Dual-core 2.0 GHz | Quad-core 3.0 GHz (for ML retraining speed)
+RAM | 4 GB | 8 GB (for simultaneous ML training + traffic capture)
+Storage | 20 GB SSD | 50 GB SSD (for 30+ days of alert logs and pcap ring buffer)
+Network Interface | 1x Gigabit Ethernet | 2x Gigabit Ethernet (1 SPAN + 1 management)
+Operating System | Kali Linux / Ubuntu 20.04+ | Kali Linux (security tools pre-installed)
+Docker | Docker 20.10+ | Docker 24+ with Docker Compose v2
+Metric | Target | Rationale
+Detection Rate (TPR) | ≥ 90% | Proportion of real attacks correctly identified
+False Positive Rate | ≤ 5% | Proportion of normal traffic incorrectly flagged (>80% reduction vs baseline)
+Precision | ≥ 90% | Fraction of raised alerts that are genuine threats
+Recall | ≥ 90% | Fraction of genuine threats that triggered alerts
+F1 Score | ≥ 0.90 | Harmonic mean of precision and recall
+Alert Latency | < 1 second | Time from intrusion event to alert generation
+CPU Usage (idle) | < 15% | Baseline CPU consumption during normal monitoring
+CPU Usage (load) | < 60% | CPU consumption during peak traffic periods
+RAM Footprint | < 1.5 GB | Operable on 4 GB RAM development environment
+Disk I/O | Minimal | Log rotation enabled; alert data compressed after 24 hours
+SUS Usability Score | ≥ 70 / 100 | User acceptance threshold for 'good' usability
+Sprint | Timeline | Deliverables
+1–2 | Feb 2026 | Environment setup, Kali Linux configuration, Suricata installation, Wireshark baseline capture, packet capture module
+3–4 | Feb–Mar 2026 | Suricata signature detection integration, rule set import (Emerging Threats), database schema creation, alert storage pipeline
+5–6 | Mar 2026 | Anomaly detection baseline engine, traffic flow feature extraction, Python ML environment, initial Random Forest model
+7–8 | Mar 2026 | ML model training on NSL-KDD dataset, cross-validation, hyperparameter tuning, false positive filtering integration
+9–10 | Apr 2026 | Alert management system, severity scoring, adaptive feedback loop, notification engine
+11–12 | Apr 2026 | Flask/Django REST API, authentication (JWT), core endpoints, API documentation (Swagger)
+13–14 | Apr–May 2026 | React web dashboard, alert feed, detail views, configuration UI, performance metrics charts
+15–16 | May 2026 | React Native mobile application, push notifications, remote monitoring views
+17–18 | May–Jun 2026 | Live MMU network deployment, SPAN port setup, live traffic capture, integration testing
+19–20 | Jun 2026 | Performance evaluation, controlled attack simulation (Kali tools), benchmarking vs Snort baseline, UAT
+Risk | Likelihood | Impact | Mitigation Strategy
+SPAN port not supported on MMU switch hardware | Low | High | Test SPAN capability during initial network assessment; if unavailable, use network tap or Wireshark on a dual-homed host
+ML model overfits to NSL-KDD benchmark, performs poorly on live MMU traffic | Medium | High | Prioritize live MMU traffic collection early; perform transfer learning; include 4-week live traffic in training data
+High CPU/memory usage prevents deployment on available hardware | Medium | Medium | Profile resource consumption early; optimize Suricata threading; implement alert rate limiting to reduce pipeline load
+MMU ICT staff reluctant to provide feedback for ML retraining | Medium | Medium | Design frictionless one-click feedback in the mobile app; demonstrate FP reduction improvement in weekly stats
+Suricata rule updates break existing custom configuration | Low | Medium | Lock Suricata rule version; test updates in dev environment before applying to production
+Mobile app push notifications not delivered reliably on campus network | Low | Low | Implement email fallback notification channel; ensure in-app real-time alerts via WebSocket as primary channel
+Ethical concerns around capturing live user traffic at MMU | Low | High | Obtain written authorization from MMU management before any live capture; strictly capture headers only; document privacy controls

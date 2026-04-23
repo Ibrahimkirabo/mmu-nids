@@ -1,0 +1,98 @@
+services:
+  # NIDS Backend — host networking so psutil/scapy can see wlan0, eth0, etc.
+  nids-backend:
+    image: nids-enhanced:latest
+    container_name: nids-backend
+    command: >
+      sh -c "pip install --quiet 'pydantic[email]' email-validator &&
+             cd /app/backend &&
+             python -m uvicorn app.main:app --host 0.0.0.0 --port 8080"
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    environment:
+      # Use 127.0.0.1 because postgres/redis are exposed to the host
+      - DATABASE_URL=postgresql://nids_user:nids_password@127.0.0.1:5432/nids_db
+      - REDIS_URL=redis://127.0.0.1:6379/0
+      - JWT_SECRET_KEY=your-super-secret-jwt-key-change-in-production
+      - LOG_LEVEL=INFO
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - ./models:/app/models
+      - ./backend:/app/backend
+    depends_on:
+      nids-postgres:
+        condition: service_healthy
+      nids-redis:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8080/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  # PostgreSQL — exposed to host so backend (host-network) can reach it
+  nids-postgres:
+    image: postgres:15-alpine
+    container_name: nids-postgres
+    environment:
+      - POSTGRES_DB=nids_db
+      - POSTGRES_USER=nids_user
+      - POSTGRES_PASSWORD=nids_password
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/init.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "127.0.0.1:5432:5432"
+    networks:
+      - nids-internal
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nids_user -d nids_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis — exposed to host so backend (host-network) can reach it
+  nids-redis:
+    image: redis:7-alpine
+    container_name: nids-redis
+    ports:
+      - "127.0.0.1:6379:6379"
+    networks:
+      - nids-internal
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  # Frontend — nginx proxies /api/ to host's port 8080 (the backend)
+  nids-frontend:
+    image: nginx:alpine
+    container_name: nids-frontend
+    ports:
+      - "3000:80"
+    volumes:
+      - ./frontend/nginx.conf:/etc/nginx/nginx.conf
+      - ./frontend/dist:/usr/share/nginx/html
+    extra_hosts:
+      # Lets nginx resolve "nids-backend" to the host machine
+      - "nids-backend:host-gateway"
+    depends_on:
+      - nids-backend
+    networks:
+      - nids-internal
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+
+networks:
+  nids-internal:
+    driver: bridge

@@ -1,0 +1,183 @@
+version: '3.8'
+
+services:
+  # NIDS Backend Service (Production)
+  nids-backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: nids-backend-prod
+    ports:
+      - "8080:8080"
+    environment:
+      - DATABASE_URL=postgresql://nids_user:nids_password@postgres:5432/nids_db
+      - REDIS_URL=redis://redis:6379/0
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-your-super-secret-jwt-key-change-in-production}
+      - LOG_LEVEL=INFO
+      - ENVIRONMENT=production
+    volumes:
+      - nids_data:/app/data
+      - nids_logs:/app/logs
+      - nids_models:/app/models
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - nids-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 2G
+        reservations:
+          cpus: '1.0'
+          memory: 1G
+
+  # PostgreSQL Database (Production)
+  postgres:
+    image: postgres:15-alpine
+    container_name: nids-postgres-prod
+    environment:
+      - POSTGRES_DB=nids_db
+      - POSTGRES_USER=nids_user
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-nids_password}
+      - POSTGRES_INITDB_ARGS=--encoding=UTF-8 --lc-collate=C --lc-ctype=C
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/init.sql:/docker-entrypoint-initdb.d/init.sql
+      - ./database/postgresql.conf:/etc/postgresql/postgresql.conf
+    ports:
+      - "5432:5432"
+    networks:
+      - nids-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nids_user -d nids_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
+        reservations:
+          cpus: '0.5'
+          memory: 512M
+
+  # Redis for Caching (Production)
+  redis:
+    image: redis:7-alpine
+    container_name: nids-redis-prod
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+      - ./database/redis.conf:/etc/redis/redis.conf
+    networks:
+      - nids-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+        reservations:
+          cpus: '0.25'
+          memory: 256M
+
+  # Frontend Web Server (Production)
+  nids-frontend:
+    image: nginx:alpine
+    container_name: nids-frontend-prod
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./frontend/nginx.prod.conf:/etc/nginx/nginx.conf
+      - ./frontend:/usr/share/nginx/html
+      - ./frontend/ssl:/etc/nginx/ssl
+    depends_on:
+      nids-backend:
+        condition: service_healthy
+    networks:
+      - nids-network
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+        reservations:
+          cpus: '0.25'
+          memory: 128M
+
+  # Backup Service
+  backup:
+    image: postgres:15-alpine
+    container_name: nids-backup
+    environment:
+      - POSTGRES_DB=nids_db
+      - POSTGRES_USER=nids_user
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-nids_password}
+      - POSTGRES_HOST=postgres
+    volumes:
+      - ./backups:/backups
+      - ./scripts/backup.sh:/backup.sh
+    depends_on:
+      - postgres
+    networks:
+      - nids-network
+    restart: unless-stopped
+    command: /bin/sh -c "chmod +x /backup.sh && crond -f"
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 256M
+
+  # Log Management
+  fluentd:
+    image: fluent/fluentd:v1.16-debian-1
+    container_name: nids-fluentd
+    volumes:
+      - nids_logs:/fluentd/log
+      - ./logging/fluent.conf:/fluentd/etc/fluent.conf
+    ports:
+      - "24224:24224"
+    networks:
+      - nids-network
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+  nids_data:
+    driver: local
+  nids_logs:
+    driver: local
+  nids_models:
+    driver: local
+
+networks:
+  nids-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
