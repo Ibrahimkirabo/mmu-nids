@@ -95,6 +95,40 @@ This is runtime state (expected). If you do not want it in local `git status`, i
 echo "data/users.json" >> .git/info/exclude
 ```
 
+## Deployment: VM on a SPAN / mirror port (live network)
+
+A common production-style setup is to run the sensor in a **virtual machine** whose virtual NIC receives traffic from a **switch SPAN (or RSPAN) session** that mirrors a live VLAN or uplink. The notes below apply to that model.
+
+### What SPAN provides
+
+- The switch **copies** frames from configured source ports/VLANs to a **monitor (destination) port**. The VM sees a **passive copy** of traffic, not inline traffic.
+- **Detection is typically out-of-band** — SPAN alone does not block attacks; enforcement requires separate controls (firewall, NDR inline appliance, etc.) if you need blocking.
+- You may see **VLAN tags**, **asymmetric flows** (only one direction if the session is mis-scoped), or **drops** if the mirror exceeds the monitor port capacity (**oversubscription**).
+
+### VM and hypervisor networking
+
+- The physical **monitor port** must feed the guest NIC (dedicated NIC on the host, or a vswitch port with **promiscuous mode** enabled so the VM receives frames not addressed to its MAC).
+- Prefer a **dedicated NIC** for mirror traffic on the hypervisor host; avoid using the SPAN leg as the only path for **management** (SSH, API) so you do not lose access if SPAN is reconfigured or saturated.
+- **NTP** on the sensor aligns timestamps with switch and SIEM logs for correlation.
+
+### Sensor sizing and capture
+
+- Busy mirrors can stress **CPU, RAM, and disk** (especially if you retain full **PCAP**). Plan **log rotation**, quotas, and whether you store summaries only vs full packets.
+- Linux **raw capture** and **promiscuous** mode align with this stack; grant capture capabilities or use the dashboard **Live Capture** permission flow as documented in [Common Issues](#capture-permission-prompts).
+
+### Governance (required for live networks)
+
+- Obtain **written authorization** defining mirrored sources, data retention, and who may access captures.
+- Mirrored traffic may contain **sensitive data** (credentials, regulated data). Apply **access control**, encryption at rest where appropriate, and **minimization**; involve legal/compliance where required.
+- Document **SPAN changes** (sources, dates) so investigations remain traceable.
+
+### Testing
+
+- **Validate in a lab first** (synthetic traffic, recorded PCAPs, or a non-production mirror) before relying on production SPAN for coverage claims.
+- On a new SPAN, verify visibility (expected broadcasts, known flows, VLAN tags) before tuning detection thresholds.
+
+**Summary for documentation:** *The NIDS runs in an isolated VM whose NIC receives a unidirectional copy of production traffic from a switch mirror session; analysis and alerting are passive unless additional inline controls are deployed.*
+
 ## Project Layout
 
 ```text
