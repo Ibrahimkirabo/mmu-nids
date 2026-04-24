@@ -6,25 +6,44 @@ Network Intrusion Detection System (NIDS) with:
 - Hybrid detection workflow (signature-style logic + ML scoring)
 - Live capture utilities and offline ingestion (Suricata `eve.json`, PCAP upload)
 
+## What you need
+
+Before you clone, have these installed:
+
+| Need | Why |
+|------|-----|
+| **Git** | To clone the repository |
+| **Python 3** | Backend (use `python3-venv` + `python3-pip` on Debian-based systems) |
+| **Node.js + npm** | Frontend; `./start.sh` requires `npm` in your `PATH` |
+| **Linux tools** (optional) | For live capture: the host may need extra permissions (see below) |
+
+**Debian / Kali / Ubuntu** (one-liner for most dependencies):
+
+```bash
+sudo apt update
+sudo apt install -y git python3 python3-venv python3-pip nodejs npm
+```
+
 ## Quick Start (Clone and Run)
 
-### 1) Clone
+### 1) Clone from GitHub
+
+HTTPS:
+
 ```bash
 git clone https://github.com/ibrahimkirabo/mmu-nids.git
 cd mmu-nids
 ```
 
-### 2) Install prerequisites
-- Python 3.11+ (or available Python 3 on your machine)
-- Node.js + npm
+SSH (if you use SSH keys with GitHub):
 
-Debian/Kali/Ubuntu example:
 ```bash
-sudo apt update
-sudo apt install -y python3 python3-venv python3-pip nodejs npm
+git clone git@github.com:ibrahimkirabo/mmu-nids.git
+cd mmu-nids
 ```
 
-### 3) Set up backend virtual environment
+### 2) Set up the backend virtual environment
+
 ```bash
 cd backend
 python3 -m venv venv
@@ -32,26 +51,34 @@ python3 -m venv venv
 cd ..
 ```
 
-### 4) Start the full system
+### 3) Start the full stack
+
 ```bash
 ./start.sh
 ```
 
 When it starts successfully:
-- Frontend: `http://localhost:5173`
-- Backend: `http://localhost:8080`
-- API docs: `http://localhost:8080/docs`
 
-Press `Ctrl+C` to stop services.
+- **Frontend:** `http://localhost:5173`
+- **Backend:** `http://localhost:8080`
+- **API docs:** `http://localhost:8080/docs`
 
-## Default Access
+Press `Ctrl+C` to stop both services.
 
-On first startup, default local users are seeded:
+## What you can do after it runs
+
+- **Use the web dashboard** — log in, browse alerts, metrics, and (with the right role) provide feedback, manage captures, and use reporting/export where enabled.
+- **Call the API** — explore and test endpoints at `/docs` (OpenAPI). Routes are available under both `/api/*` and `/api/v1/*`.
+- **Offline / lab workflows** — ingest Suricata `eve.json` events, upload PCAPs, and run analysis flows without a full production network tap.
+- **Live capture (Linux)** — select an interface and use the dashboard’s capture permission flow if raw capture needs elevated capabilities.
+
+**Default logins** (local dev only; change in production):
+
 - `admin / admin123`
 - `analyst / admin123`
 - `viewer / admin123`
 
-Change passwords immediately in real deployments.
+Change these passwords immediately in any real deployment.
 
 ## Common Issues
 
