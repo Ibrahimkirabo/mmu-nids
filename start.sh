@@ -20,6 +20,12 @@ if [[ ! -x "$BACKEND_PY" ]]; then
   exit 1
 fi
 
+if ! command -v npm >/dev/null 2>&1; then
+  echo "npm is required to run the frontend but was not found in PATH."
+  echo "Install Node.js/npm, then run ./start.sh again."
+  exit 1
+fi
+
 # ── Auto-grant CAP_NET_RAW for live packet capture ─────────────────────────
 # Tries a passwordless setcap (works once the sudoers drop-in is installed).
 # If it fails, the system still starts – you can grant permission from the

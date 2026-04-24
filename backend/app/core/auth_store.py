@@ -29,7 +29,13 @@ def _load_all_users() -> list[dict[str, object]]:
     if not USER_DB_PATH.exists():
         return []
     raw = USER_DB_PATH.read_text(encoding="utf-8")
-    payload = json.loads(raw)
+    if not raw.strip():
+        return []
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        # Treat malformed user DB as empty so startup can reseed defaults.
+        return []
     if isinstance(payload, dict) and isinstance(payload.get("users"), list):
         return payload["users"]  # type: ignore[return-value]
     return []
