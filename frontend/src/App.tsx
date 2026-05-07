@@ -20,8 +20,10 @@ import {
   exportSignatureRules, getAlert, getAlerts, getBlastRadius, getCaptureStatus, getMe, getMetrics, getNetworkInterfaces, getSensorHealth, getSignatureRules, getTopology, getTopologyNodeDetails, importSignatureRules,
   simulateSignatureMatch,
   GrantResult, grantCapturePermission, login, Metrics,
-  NicInfo, patchAlertStatus, PermissionStatus, PromiscPermissionStatus, ReportResult, Role,
-  resetRecords, SensorHealth, setPromiscuousMode, SignatureRule, startCapture, stopCapture, submitFeedback, TopologyNodeDetails, TopologySnapshot, updateSignatureFeed, upsertSignatureRule, deleteSignatureRule
+  NicInfo, patchAlertStatus, patchPreventionConfig, PermissionStatus, preventionBlockIp, preventionClearAllBlocks,
+  preventionUnblockIp, PromiscPermissionStatus, ReportResult, Role,
+  resetRecords, SensorHealth, setPromiscuousMode, SignatureRule, startCapture, stopCapture, submitFeedback,
+  TopologyNodeDetails, TopologySnapshot, updateSignatureFeed, upsertSignatureRule, deleteSignatureRule
 } from './api'
 import Login from './components/Login'
 
@@ -445,6 +447,11 @@ export default function App() {
   }, [])
 
   const canFeedback = useMemo(() => role === 'admin' || role === 'analyst', [role])
+  const canPreventionBlock = useMemo(() => role === 'admin' || role === 'analyst', [role])
+  const canPreventionAdmin = useMemo(() => role === 'admin', [role])
+
+  const [preventionSaving, setPreventionSaving] = useState(false)
+  const [preventionManualIp, setPreventionManualIp] = useState('')
   const canUpdateStatus = canFeedback
   const seenAlertIdsRef = useRef<Set<number>>(new Set())
   const initialAlertsLoadedRef = useRef(false)
@@ -1977,6 +1984,244 @@ export default function App() {
                       ICMP {captureStatus.transport_packets?.icmp ?? 0}
                     </div>
                   </div>
+                </div>
+              )}
+
+              {/* ── Intrusion prevention (sensor-side suppression) ── */}
+              {captureStatus?.prevention && token && (
+                <div className="db-panel cp-dpi-panel" style={{ marginTop: 18 }}>
+                  <div className="db-panel-title" style={{ marginBottom: 10 }}>Intrusion prevention</div>
+                  <p className="cp-dpi-intro muted" style={{ marginBottom: 14 }}>
+                    When enabled, traffic whose <strong>source IP</strong> is on the block list is skipped for live flow
+                    analysis (no new alerts from that source on this sensor). On a passive mirror this does not stop
+                    production packets; combine with firewall or inline enforcement for real blocking.
+                    Signature rules with action drop/reject add the source automatically while prevention is on.
+                  </p>
+                  <div className="cp-promisc-block" style={{ display: 'flex', flexWrap: 'wrap', gap: '12px 24px', alignItems: 'center' }}>
+                    <label className="cp-promisc-check">
+                      <input
+                        type="checkbox"
+                        checked={captureStatus.prevention.enabled}
+                        disabled={preventionSaving || !canPreventionAdmin}
+                        onChange={async () => {
+                          if (!token || !canPreventionAdmin) return
+                          setPreventionSaving(true)
+                          try {
+                            await patchPreventionConfig(token, { enabled: !captureStatus.prevention!.enabled })
+                            setCaptureStatus(await getCaptureStatus())
+                          } catch (e) {
+                            pushToast('danger', 'Prevention', e instanceof Error ? e.message : String(e))
+                          } finally {
+                            setPreventionSaving(false)
+                          }
+                        }}
+                      />
+                      <span>Prevention enabled</span>
+                    </label>
+                    <label className="cp-promisc-check">
+                      <input
+                        type="checkbox"
+                        checked={captureStatus.prevention.suppress_analysis_for_blocked}
+                        disabled={preventionSaving || !canPreventionAdmin}
+                        onChange={async () => {
+                          if (!token || !canPreventionAdmin) return
+                          setPreventionSaving(true)
+                          try {
+                            await patchPreventionConfig(token, {
+                              suppress_analysis_for_blocked: !captureStatus.prevention!.suppress_analysis_for_blocked
+                            })
+                            setCaptureStatus(await getCaptureStatus())
+                          } catch (e) {
+                            pushToast('danger', 'Prevention', e instanceof Error ? e.message : String(e))
+                          } finally {
+                            setPreventionSaving(false)
+                          }
+                        }}
+                      />
+                      <span>Suppress live analysis for blocked sources</span>
+                    </label>
+                    <label className="cp-promisc-check">
+                      <input
+                        type="checkbox"
+                        checked={captureStatus.prevention.auto_block_enabled}
+                        disabled={preventionSaving || !canPreventionAdmin}
+                        onChange={async () => {
+                          if (!token || !canPreventionAdmin) return
+                          setPreventionSaving(true)
+                          try {
+                            await patchPreventionConfig(token, {
+                              auto_block_enabled: !captureStatus.prevention!.auto_block_enabled
+                            })
+                            setCaptureStatus(await getCaptureStatus())
+                          } catch (e) {
+                            pushToast('danger', 'Prevention', e instanceof Error ? e.message : String(e))
+                          } finally {
+                            setPreventionSaving(false)
+                          }
+                        }}
+                      />
+                      <span>Auto-block on high-severity attack alerts</span>
+                    </label>
+                    <label className="cp-promisc-check">
+                      <input
+                        type="checkbox"
+                        checked={captureStatus.prevention.auto_block_attack_only}
+                        disabled={preventionSaving || !canPreventionAdmin}
+                        onChange={async () => {
+                          if (!token || !canPreventionAdmin) return
+                          setPreventionSaving(true)
+                          try {
+                            await patchPreventionConfig(token, {
+                              auto_block_attack_only: !captureStatus.prevention!.auto_block_attack_only
+                            })
+                            setCaptureStatus(await getCaptureStatus())
+                          } catch (e) {
+                            pushToast('danger', 'Prevention', e instanceof Error ? e.message : String(e))
+                          } finally {
+                            setPreventionSaving(false)
+                          }
+                        }}
+                      />
+                      <span>Auto-block attacks only</span>
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span className="muted">Min severity</span>
+                      <select
+                        value={captureStatus.prevention.auto_block_min_severity}
+                        disabled={preventionSaving || !canPreventionAdmin}
+                        onChange={async (ev) => {
+                          if (!token || !canPreventionAdmin) return
+                          const v = ev.target.value as typeof captureStatus.prevention.auto_block_min_severity
+                          setPreventionSaving(true)
+                          try {
+                            await patchPreventionConfig(token, { auto_block_min_severity: v })
+                            setCaptureStatus(await getCaptureStatus())
+                          } catch (e) {
+                            pushToast('danger', 'Prevention', e instanceof Error ? e.message : String(e))
+                          } finally {
+                            setPreventionSaving(false)
+                          }
+                        }}
+                      >
+                        {(['low', 'medium', 'high', 'critical'] as const).map((s) => (
+                          <option key={s} value={s}>{s}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="cp-dpi-stat-grid" style={{ marginTop: 14 }}>
+                    <div className="cp-dpi-stat">
+                      <span className="cp-dpi-stat-k">Blocked IPs</span>
+                      <span className="cp-dpi-stat-v">{captureStatus.prevention.blocked_count}</span>
+                    </div>
+                    <div className="cp-dpi-stat">
+                      <span className="cp-dpi-stat-k">Packets suppressed (session)</span>
+                      <span className="cp-dpi-stat-v">{captureStatus.prevention.suppressed_packets_session}</span>
+                    </div>
+                  </div>
+                  {canPreventionBlock && (
+                    <div style={{ marginTop: 14, display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                      <input
+                        className="form-control form-control-sm"
+                        style={{ maxWidth: 220 }}
+                        placeholder="IPv4 / IPv6 to block"
+                        value={preventionManualIp}
+                        onChange={(ev) => setPreventionManualIp(ev.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline-warning"
+                        disabled={preventionSaving || !preventionManualIp.trim()}
+                        onClick={async () => {
+                          if (!token) return
+                          setPreventionSaving(true)
+                          try {
+                            const ipp = preventionManualIp.trim()
+                            await preventionBlockIp(token, { ip: ipp, reason: 'Dashboard manual block' })
+                            setPreventionManualIp('')
+                            setCaptureStatus(await getCaptureStatus())
+                            pushToast('info', 'Prevention', `Blocked ${ipp}`)
+                          } catch (e) {
+                            pushToast('danger', 'Prevention', e instanceof Error ? e.message : String(e))
+                          } finally {
+                            setPreventionSaving(false)
+                          }
+                        }}
+                      >
+                        Add block
+                      </button>
+                      {canPreventionAdmin && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-secondary"
+                          disabled={preventionSaving || captureStatus.prevention.blocked_count === 0}
+                          onClick={async () => {
+                            if (!token) return
+                            if (!window.confirm(`Remove all ${captureStatus.prevention!.blocked_count} blocked IPs?`)) return
+                            setPreventionSaving(true)
+                            try {
+                              await preventionClearAllBlocks(token)
+                              setCaptureStatus(await getCaptureStatus())
+                              pushToast('info', 'Prevention', 'Block list cleared.')
+                            } catch (e) {
+                              pushToast('danger', 'Prevention', e instanceof Error ? e.message : String(e))
+                            } finally {
+                              setPreventionSaving(false)
+                            }
+                          }}
+                        >
+                          Clear all blocks
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {captureStatus.prevention.blocked_count > 0 && (
+                    <div className="cp-dpi-table-wrap" style={{ marginTop: 12 }}>
+                      <div className="cp-dpi-table-title">Blocked sources</div>
+                      <table className="table table-dark table-sm cp-dpi-table mb-0">
+                        <thead>
+                          <tr>
+                            <th>IP</th>
+                            <th>Trigger</th>
+                            <th>Reason</th>
+                            {canPreventionBlock ? <th /> : null}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {Object.entries(captureStatus.prevention.blocked).map(([ip, row]) => (
+                            <tr key={ip}>
+                              <td><code>{ip}</code></td>
+                              <td>{row.trigger}</td>
+                              <td className="muted">{row.reason}</td>
+                              {canPreventionBlock ? (
+                                <td>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-outline-light"
+                                    disabled={preventionSaving}
+                                    onClick={async () => {
+                                      if (!token) return
+                                      setPreventionSaving(true)
+                                      try {
+                                        await preventionUnblockIp(token, ip)
+                                        setCaptureStatus(await getCaptureStatus())
+                                      } catch (e) {
+                                        pushToast('danger', 'Prevention', e instanceof Error ? e.message : String(e))
+                                      } finally {
+                                        setPreventionSaving(false)
+                                      }
+                                    }}
+                                  >
+                                    Remove
+                                  </button>
+                                </td>
+                              ) : null}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
               )}
 

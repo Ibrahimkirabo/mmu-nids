@@ -12,6 +12,7 @@ import logging
 
 from .schemas import Alert, AlertStatusUpdate, FeedbackRequest, SimulateRequest, SuricataIngestRequest, TrafficSample, Incident, IncidentResolution
 from .alert_lifecycle import AlertLifecycleManager
+from .prevention_service import get_prevention_service
 
 logger = logging.getLogger(__name__)
 
@@ -182,6 +183,12 @@ class InMemoryNIDSService:
         self.alerts.insert(0, processed_alert)
         self.samples[processed_alert.id] = sample
         self.next_id += 1
+
+        get_prevention_service().on_alert_for_auto_block(
+            source_ip=processed_alert.source_ip,
+            classification=str(processed_alert.classification),
+            severity=str(processed_alert.severity),
+        )
         
         self._save_state()
         
@@ -253,6 +260,7 @@ class InMemoryNIDSService:
         lifecycle_stats = self.lifecycle_manager.get_alert_statistics()
         incident_summary = self.lifecycle_manager.get_incident_summary()
 
+        prev = get_prevention_service().status()
         return {
             "total_alerts": total,
             "attack_alerts": attacks,
@@ -263,7 +271,10 @@ class InMemoryNIDSService:
             "dedup_cache_size": lifecycle_stats["dedup_cache_size"],
             "total_incidents": incident_summary["total_incidents"],
             "active_incidents": incident_summary["active_incidents"],
-            "resolved_incidents": incident_summary["resolved_incidents"]
+            "resolved_incidents": incident_summary["resolved_incidents"],
+            "prevention_enabled": 1 if prev["enabled"] else 0,
+            "prevention_blocked_ips": prev["blocked_count"],
+            "prevention_suppressed_packets_session": prev["suppressed_packets_session"],
         }
 
     def ingest_external_alert(
@@ -309,6 +320,11 @@ class InMemoryNIDSService:
 
         self.alerts.insert(0, processed_alert)
         self.next_id += 1
+        get_prevention_service().on_alert_for_auto_block(
+            source_ip=processed_alert.source_ip,
+            classification=str(processed_alert.classification),
+            severity=str(processed_alert.severity),
+        )
         self._save_state()
         return processed_alert
 

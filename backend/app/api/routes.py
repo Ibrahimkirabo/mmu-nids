@@ -10,8 +10,10 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+from typing import Literal
 
 from ..core.memory_service import get_memory_service
+from ..core.prevention_service import get_prevention_service
 from ..core.schemas import Alert, AlertStatusUpdate, FeedbackRequest, SimulateRequest, SuricataIngestRequest, TrafficSample, Incident, IncidentResolution
 from ..core.security import require_roles
 
@@ -220,6 +222,68 @@ def patch_alert_status(
 @router.get("/metrics")
 def get_metrics(_: object = Depends(require_roles("viewer", "analyst", "admin"))) -> dict[str, float | int]:
     return service.metrics()
+
+
+class PreventionConfigBody(BaseModel):
+    enabled: bool | None = None
+    suppress_analysis_for_blocked: bool | None = None
+    auto_block_enabled: bool | None = None
+    auto_block_min_severity: Literal["low", "medium", "high", "critical"] | None = None
+    auto_block_attack_only: bool | None = None
+
+
+class PreventionManualBlockBody(BaseModel):
+    ip: str
+    reason: str = "Manual block from console"
+
+
+@router.get("/prevention/status")
+def prevention_status(_: object = Depends(require_roles("viewer", "analyst", "admin"))) -> dict[str, object]:
+    return get_prevention_service().status()
+
+
+@router.patch("/prevention/config")
+def prevention_config(
+    body: PreventionConfigBody,
+    _: object = Depends(require_roles("admin")),
+) -> dict[str, object]:
+    return get_prevention_service().configure(
+        enabled=body.enabled,
+        suppress_analysis_for_blocked=body.suppress_analysis_for_blocked,
+        auto_block_enabled=body.auto_block_enabled,
+        auto_block_min_severity=body.auto_block_min_severity,
+        auto_block_attack_only=body.auto_block_attack_only,
+    )
+
+
+@router.post("/prevention/block")
+def prevention_block_manual(
+    body: PreventionManualBlockBody,
+    _: object = Depends(require_roles("analyst", "admin")),
+) -> dict[str, str]:
+    try:
+        return get_prevention_service().block_ip(body.ip, reason=body.reason, trigger="manual")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@router.delete("/prevention/block/{ip}")
+def prevention_unblock(
+    ip: str,
+    _: object = Depends(require_roles("analyst", "admin")),
+) -> dict[str, str]:
+    return get_prevention_service().unblock_ip(ip)
+
+
+@router.post("/prevention/block/clear")
+def prevention_clear_blocks(_: object = Depends(require_roles("admin"))) -> dict[str, int]:
+    return get_prevention_service().unblock_all()
+
+
+@router.post("/prevention/counters/reset")
+def prevention_reset_session_counters(_: object = Depends(require_roles("admin"))) -> dict[str, str]:
+    get_prevention_service().reset_session_counters()
+    return {"message": "session suppression counter reset"}
 
 
 @router.post("/simulate")

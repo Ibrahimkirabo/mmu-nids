@@ -19,6 +19,25 @@ export type Metrics = {
   suspicious_alerts: number
   false_positive_feedback: number
   precision_proxy: number
+  unique_patterns?: number
+  dedup_cache_size?: number
+  total_incidents?: number
+  active_incidents?: number
+  resolved_incidents?: number
+  prevention_enabled?: number
+  prevention_blocked_ips?: number
+  prevention_suppressed_packets_session?: number
+}
+
+export type PreventionStatus = {
+  enabled: boolean
+  suppress_analysis_for_blocked: boolean
+  auto_block_enabled: boolean
+  auto_block_min_severity: 'low' | 'medium' | 'high' | 'critical'
+  auto_block_attack_only: boolean
+  blocked_count: number
+  blocked: Record<string, { reason: string; added_at: string; trigger: string }>
+  suppressed_packets_session: number
 }
 
 /** Backend host, e.g. http://127.0.0.1:8080 */
@@ -166,6 +185,76 @@ export async function getMetrics(token: string): Promise<Metrics> {
   return res.json()
 }
 
+export async function getPreventionStatus(token: string): Promise<PreventionStatus> {
+  const res = await fetch(apiUrl('/prevention/status'), {
+    headers: { Authorization: `Bearer ${token}` }
+  })
+  if (!res.ok) throw new Error(`prevention status failed (${res.status})`)
+  return res.json()
+}
+
+export async function patchPreventionConfig(
+  token: string,
+  payload: Partial<
+    Pick<
+      PreventionStatus,
+      | 'enabled'
+      | 'suppress_analysis_for_blocked'
+      | 'auto_block_enabled'
+      | 'auto_block_min_severity'
+      | 'auto_block_attack_only'
+    >
+  >
+): Promise<PreventionStatus> {
+  const res = await fetch(apiUrl('/prevention/config'), {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  })
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw new Error(`prevention config failed (${res.status}): ${text}`)
+  }
+  return res.json()
+}
+
+export async function preventionBlockIp(
+  token: string,
+  payload: { ip: string; reason?: string }
+): Promise<{ message: string; ip: string }> {
+  const res = await fetch(apiUrl('/prevention/block'), {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ip: payload.ip, reason: payload.reason ?? 'Manual block' })
+  })
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw new Error(`prevention block failed (${res.status}): ${text}`)
+  }
+  return res.json()
+}
+
+export async function preventionUnblockIp(
+  token: string,
+  ip: string
+): Promise<{ message: string; ip: string }> {
+  const res = await fetch(apiUrl(`/prevention/block/${encodeURIComponent(ip)}`), {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${token}` }
+  })
+  if (!res.ok) throw new Error(`prevention unblock failed (${res.status})`)
+  return res.json()
+}
+
+export async function preventionClearAllBlocks(token: string): Promise<{ removed: number }> {
+  const res = await fetch(apiUrl('/prevention/block/clear'), {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` }
+  })
+  if (!res.ok) throw new Error(`prevention clear failed (${res.status})`)
+  return res.json()
+}
+
 export async function getAlerts(token: string): Promise<Alert[]> {
   const res = await fetch(apiUrl('/alerts?limit=5000'), {
     headers: { Authorization: `Bearer ${token}` }
@@ -296,6 +385,8 @@ export type CaptureStatus = {
   }
   dpi?: DPIStatus
   promiscuous?: PromiscuousCaptureInfo
+  dropped_packets?: { drop_in: number; drop_out: number; err_in: number; err_out: number }
+  prevention?: PreventionStatus
 }
 
 export type SensorHealth = {

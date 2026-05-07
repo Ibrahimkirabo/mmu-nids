@@ -24,6 +24,7 @@ from .dpi_engine import DPIMonitor
 from .enhanced_alerts import EnhancedAlertManager, AlertType, Protocol
 from .network_interface import get_network_manager
 from .memory_service import get_memory_service
+from .prevention_service import get_prevention_service
 from .schemas import TrafficSample
 
 logger = logging.getLogger(__name__)
@@ -282,6 +283,10 @@ class RealTimeAnalyzer:
             ip = packet[IP]
             src_ip = str(ip.src)
             dst_ip = str(ip.dst)
+            prevention = get_prevention_service()
+            if prevention.should_suppress_source(src_ip):
+                prevention.record_suppressed_packet()
+                return
             src_port = 0
             dst_port = 0
             protocol = Protocol.UNKNOWN
@@ -518,6 +523,11 @@ class RealTimeAnalyzer:
                 reason=reason,
                 status="new",
             )
+            get_prevention_service().on_rule_prevent_action(
+                flow.source_ip,
+                str(r.get("name") or rid),
+                action,
+            )
     
     def _analyze_traffic_patterns(self) -> None:
         """Analyze traffic patterns for anomalies"""
@@ -750,6 +760,7 @@ class RealTimeAnalyzer:
             'dpi': self.dpi_monitor.summary(),
             'pcap': self.get_capture_artifact_info(),
             'dropped_packets': self._get_drop_stats(interface.name if interface else None),
+            'prevention': get_prevention_service().status(),
         }
 
     def _get_drop_stats(self, iface_name: str | None) -> Dict[str, int]:
