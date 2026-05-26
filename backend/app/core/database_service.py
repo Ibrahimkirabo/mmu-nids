@@ -55,17 +55,12 @@ class DatabaseNIDSService:
         if not isinstance(sample, TrafficSample):
             sample = TrafficSample(**sample)
         
+        from . import detection_policy
+
         vector = self._vectorize(sample)
         ml_score = self._predict_with_model(vector)
         sig_score, sig_reason = self._signature_score(sample)
-        hybrid_score = min(1.0, 0.7 * ml_score + 0.3 * sig_score)
-
-        if hybrid_score >= 0.75:
-            label = "attack"
-        elif hybrid_score >= 0.45:
-            label = "suspicious"
-        else:
-            label = "benign"
+        label, hybrid_score = detection_policy.classify_traffic(ml_score, sig_score, sig_reason)
 
         # Create alert object
         alert_data = {
@@ -77,7 +72,7 @@ class DatabaseNIDSService:
             "detection_type": "hybrid",
             "alert_name": f"{label.upper()}_{sample.dst_port}",
             "classification": label,
-            "severity": self._map_severity_to_score(self._severity(hybrid_score)),
+            "severity": self._map_severity_to_score(detection_policy.severity_from_score(hybrid_score, label)),
             "ml_confidence": float(round(hybrid_score, 3)),
             "ml_prediction": "true_positive" if hybrid_score >= 0.5 else "false_positive",
             "status": "new",
@@ -97,7 +92,7 @@ class DatabaseNIDSService:
             source_ip=alert_data["source_ip"],
             destination_ip=alert_data["dest_ip"],
             classification=label,
-            severity=self._severity(hybrid_score),
+            severity=detection_policy.severity_from_score(hybrid_score, label),
             confidence=round(hybrid_score, 3),
             reason=self._human_reason(sample, sig_reason, ml_score, self.use_nsl_kdd_model)
         )

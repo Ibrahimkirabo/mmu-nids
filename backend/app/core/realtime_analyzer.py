@@ -43,6 +43,7 @@ class TrafficFlow:
     start_time: datetime
     last_seen: datetime
     duration: float
+    syn_seen: int = 0
 
 class RealTimeAnalyzer:
     """Real-time network traffic analyzer"""
@@ -55,11 +56,14 @@ class RealTimeAnalyzer:
         self.network_manager = get_network_manager()
         self.core_service = get_memory_service()
         
-        # Analysis thresholds
-        self.ddos_threshold = 1000  # connections per second
-        self.scan_threshold = 10    # ports scanned per minute
-        self.brute_force_threshold = 5  # failed attempts per minute
-        
+        # Rate-based flood / DDoS thresholds (per-second windows)
+        self.ddos_src_pps_threshold = 35
+        self.ddos_dst_pps_threshold = 120
+        self.ddos_dst_unique_src_threshold = 20
+        self.ddos_flow_pps_threshold = 80
+        self.scan_threshold = 10
+        self.brute_force_threshold = 5
+
         # Traffic tracking
         self.active_flows: Dict[str, TrafficFlow] = {}
         self.connection_rates: Dict[str, float] = {}
@@ -67,6 +71,11 @@ class RealTimeAnalyzer:
         self.failed_login_tracker: Dict[str, List[datetime]] = {}
         self.flow_last_detected_at: Dict[str, datetime] = {}
         self.src_conn_counter: Dict[str, List[datetime]] = defaultdict(list)
+        self.dst_packet_counter: Dict[str, List[datetime]] = defaultdict(list)
+        self.dst_src_counter: Dict[str, set] = defaultdict(set)
+        self.dst_src_reset_at: Dict[str, datetime] = {}
+        self.syn_src_counter: Dict[str, List[datetime]] = defaultdict(list)
+        self._flood_alert_last_at: Dict[str, datetime] = {}
         self.flow_lock = threading.Lock()
         self.counter_lock = threading.Lock()
         self.packet_counters: Dict[str, int] = {
@@ -115,6 +124,18 @@ class RealTimeAnalyzer:
             for key in self.packet_counters:
                 self.packet_counters[key] = 0
             self.last_packet_seen = None
+        with self.flow_lock:
+            self.active_flows.clear()
+            self.flow_last_detected_at.clear()
+        self.connection_rates.clear()
+        self.src_conn_counter.clear()
+        self.dst_packet_counter.clear()
+        self.dst_src_counter.clear()
+        self.dst_src_reset_at.clear()
+        self.syn_src_counter.clear()
+        self._flood_alert_last_at.clear()
+        self.port_scan_tracker.clear()
+        self.failed_login_tracker.clear()
         self.dpi_monitor.reset()
         self._open_capture_file(interface_name)
 
@@ -283,6 +304,8 @@ class RealTimeAnalyzer:
             ip = packet[IP]
             src_ip = str(ip.src)
             dst_ip = str(ip.dst)
+            self._record_destination_metrics(dst_ip, src_ip, now)
+
             prevention = get_prevention_service()
             if prevention.should_suppress_source(src_ip):
                 prevention.record_suppressed_packet()
@@ -290,12 +313,20 @@ class RealTimeAnalyzer:
             src_port = 0
             dst_port = 0
             protocol = Protocol.UNKNOWN
+            is_syn = 0
 
             if TCP in packet:
                 tcp = packet[TCP]
                 src_port = int(tcp.sport)
                 dst_port = int(tcp.dport)
                 protocol = Protocol.TCP
+                is_syn = 1 if (int(tcp.flags) & 0x02) else 0
+                if is_syn:
+                    syn_times = self.syn_src_counter[src_ip]
+                    syn_times.append(now)
+                    self.syn_src_counter[src_ip] = [
+                        t for t in syn_times if (now - t).total_seconds() <= 1.0
+                    ]
                 with self.counter_lock:
                     self.packet_counters["tcp"] += 1
             elif UDP in packet:
@@ -322,6 +353,7 @@ class RealTimeAnalyzer:
                 "bytes_received": 0,
                 "packets_sent": 1,
                 "packets_received": 0,
+                "syn_flag": is_syn,
             }
             self._process_flow(flow_data)
 
@@ -361,6 +393,7 @@ class RealTimeAnalyzer:
                 flow.bytes_received += flow_data['bytes_received']
                 flow.packets_sent += flow_data['packets_sent']
                 flow.packets_received += flow_data['packets_received']
+                flow.syn_seen = max(flow.syn_seen, int(flow_data.get('syn_flag', 0)))
                 flow.last_seen = current_time
                 flow.duration = (current_time - flow.start_time).total_seconds()
             else:
@@ -377,7 +410,8 @@ class RealTimeAnalyzer:
                     packets_received=flow_data['packets_received'],
                     start_time=current_time,
                     last_seen=current_time,
-                    duration=0.0
+                    duration=0.0,
+                    syn_seen=int(flow_data.get('syn_flag', 0)),
                 )
                 self.flow_last_detected_at[flow_key] = datetime.fromtimestamp(0)
         
@@ -394,17 +428,20 @@ class RealTimeAnalyzer:
         """Convert live flows into TrafficSample and run backend detection."""
         now = datetime.now()
         last = self.flow_last_detected_at.get(flow_key)
-        if last and (now - last).total_seconds() < 1.5:
+        if last and (now - last).total_seconds() < 0.8:
             return
 
         failed_logins = 0
         if flow.destination_port in (22, 3389, 21):
             failed_logins = min(flow.packets_sent // 3, 30)
-        connection_rate = min(self.connection_rates.get(flow.source_ip, flow.packets_sent), 10000.0)
+        src_rate = float(self.connection_rates.get(flow.source_ip, 0.0))
+        syn_rate = float(len(self.syn_src_counter.get(flow.source_ip, [])))
+        connection_rate = min(max(src_rate, syn_rate), 10000.0)
+        mean_packet_size = max(40, flow.bytes_sent // max(flow.packets_sent, 1))
         sample = TrafficSample(
-            packet_size=max(40, min(flow.bytes_sent, 65535)),
+            packet_size=max(40, min(mean_packet_size, 65535)),
             dst_port=max(1, min(flow.destination_port or 1, 65535)),
-            syn_flag=1 if flow.protocol == Protocol.TCP else 0,
+            syn_flag=int(max(0, min(flow.syn_seen, 1))),
             failed_logins=int(max(0, min(failed_logins, 30))),
             connection_rate=float(max(0, min(connection_rate, 10000.0))),
         )
@@ -529,21 +566,79 @@ class RealTimeAnalyzer:
                 action,
             )
     
+    def _record_destination_metrics(self, dst_ip: str, src_ip: str, now: datetime) -> None:
+        """Track inbound packet rate and unique sources per destination (before suppression)."""
+        times = self.dst_packet_counter[dst_ip]
+        times.append(now)
+        self.dst_packet_counter[dst_ip] = [
+            t for t in times if (now - t).total_seconds() <= 1.0
+        ]
+        reset_at = self.dst_src_reset_at.get(dst_ip)
+        if reset_at is None or (now - reset_at).total_seconds() >= 1.0:
+            self.dst_src_counter[dst_ip] = set()
+            self.dst_src_reset_at[dst_ip] = now
+        self.dst_src_counter[dst_ip].add(src_ip)
+
+    def _should_emit_flood_alert(self, key: str, cooldown_seconds: float = 8.0) -> bool:
+        now = datetime.now()
+        last = self._flood_alert_last_at.get(key)
+        if last and (now - last).total_seconds() < cooldown_seconds:
+            return False
+        self._flood_alert_last_at[key] = now
+        return True
+
+    def _emit_volume_alert(
+        self,
+        *,
+        source_ip: str,
+        destination_ip: str,
+        reason: str,
+        confidence: float = 0.92,
+        dedup_key: str,
+    ) -> None:
+        if not self._should_emit_flood_alert(dedup_key):
+            return
+        self.core_service.ingest_external_alert(
+            source_ip=source_ip,
+            destination_ip=destination_ip,
+            classification="attack",
+            severity="critical" if confidence >= 0.9 else "high",
+            confidence=confidence,
+            reason=reason,
+            status="new",
+            dedup_policy="flood",
+        )
+
     def _analyze_traffic_patterns(self) -> None:
         """Analyze traffic patterns for anomalies"""
         current_time = datetime.now()
-        
-        # Analyze connection rates
-        for flow_key, flow in self.active_flows.items():
-            # Check for high connection rates (potential DDoS)
-            if flow.packets_sent > self.ddos_threshold:
-                self._create_ddos_alert(flow)
-            
-            # Check for port scanning
+
+        with self.flow_lock:
+            flows = list(self.active_flows.values())
+
+        for flow in flows:
+            duration = max(flow.duration, 0.1)
+            flow_pps = flow.packets_sent / duration
+            src_pps = float(self.connection_rates.get(flow.source_ip, 0.0))
+
+            if flow_pps >= self.ddos_flow_pps_threshold:
+                self._create_ddos_alert(
+                    flow,
+                    kind="flow_rate",
+                    rate=flow_pps,
+                    detail=f"{flow_pps:.1f} pkt/s on flow",
+                )
+            elif src_pps >= self.ddos_src_pps_threshold:
+                self._create_ddos_alert(
+                    flow,
+                    kind="source_rate",
+                    rate=src_pps,
+                    detail=f"{src_pps:.1f} pkt/s from source",
+                )
+
             self._check_port_scanning(flow.source_ip, flow.destination_port, current_time)
-            
-            # Check for brute force attempts
-            if flow.destination_port in [22, 3389, 1433, 3306]:  # Common attack targets
+
+            if flow.destination_port in (22, 3389, 1433, 3306):
                 self._check_brute_force(flow.source_ip, flow.destination_port, current_time)
     
     def _detect_anomalies(self) -> None:
@@ -559,24 +654,36 @@ class RealTimeAnalyzer:
         # Check for geographic anomalies (if GeoIP data available)
         self._detect_geographic_anomalies()
     
-    def _create_ddos_alert(self, flow: TrafficFlow) -> None:
-        """Create DDoS attack alert"""
+    def _create_ddos_alert(
+        self,
+        flow: TrafficFlow,
+        *,
+        kind: str,
+        rate: float,
+        detail: str,
+    ) -> None:
+        """Create DDoS / volumetric flood alert and mirror to main feed."""
+        description = (
+            f"DDoS/volumetric flood ({kind}): {detail}; "
+            f"{flow.source_ip}:{flow.source_port} -> "
+            f"{flow.destination_ip}:{flow.destination_port}"
+        )
         alert = self.alert_manager.create_alert(
             source_ip=flow.source_ip,
             destination_ip=flow.destination_ip,
             source_port=flow.source_port,
             destination_port=flow.destination_port,
             alert_type=AlertType.DDOS,
-            confidence=0.9,
-            description=f"DDoS attack detected: {flow.packets_sent} packets from {flow.source_ip}",
+            confidence=0.92,
+            description=description,
             details={
-                'packets_per_second': flow.packets_sent / max(flow.duration, 1),
-                'bytes_transferred': flow.bytes_sent,
-                'duration': flow.duration
-            }
+                "flood_kind": kind,
+                "rate_per_second": rate,
+                "packets_total": flow.packets_sent,
+                "bytes_transferred": flow.bytes_sent,
+                "duration": flow.duration,
+            },
         )
-        
-        # Notify alert callbacks
         self._notify_alert(alert)
     
     def _check_port_scanning(self, source_ip: str, destination_port: int, current_time: datetime) -> None:
@@ -646,9 +753,52 @@ class RealTimeAnalyzer:
             self.failed_login_tracker[source_ip] = []
     
     def _detect_traffic_anomalies(self) -> None:
-        """Detect traffic anomalies"""
-        # Implement traffic anomaly detection logic
-        pass
+        """Detect aggregate volumetric anomalies (distributed floods)."""
+        now = datetime.now()
+
+        for dst_ip, times in list(self.dst_packet_counter.items()):
+            recent = [t for t in times if (now - t).total_seconds() <= 1.0]
+            self.dst_packet_counter[dst_ip] = recent
+            dst_pps = float(len(recent))
+            unique_src = len(self.dst_src_counter.get(dst_ip, set()))
+
+            if dst_pps >= self.ddos_dst_pps_threshold:
+                self._emit_volume_alert(
+                    source_ip="0.0.0.0",
+                    destination_ip=dst_ip,
+                    reason=(
+                        f"Volumetric flood to {dst_ip}: {dst_pps:.0f} inbound packets/s "
+                        f"from {unique_src} unique sources (threshold {self.ddos_dst_pps_threshold}/s)"
+                    ),
+                    confidence=0.94,
+                    dedup_key=f"dst_pps:{dst_ip}",
+                )
+            elif unique_src >= self.ddos_dst_unique_src_threshold and dst_pps >= 40:
+                self._emit_volume_alert(
+                    source_ip="0.0.0.0",
+                    destination_ip=dst_ip,
+                    reason=(
+                        f"Distributed flood toward {dst_ip}: {unique_src} sources, "
+                        f"{dst_pps:.0f} packets/s (threshold {self.ddos_dst_unique_src_threshold} sources)"
+                    ),
+                    confidence=0.90,
+                    dedup_key=f"dst_dist:{dst_ip}",
+                )
+
+        for src_ip, rate in list(self.connection_rates.items()):
+            if rate >= self.ddos_src_pps_threshold:
+                monitor = self.network_manager.get_monitoring_interface()
+                dst = monitor.ip_address if monitor else "0.0.0.0"
+                self._emit_volume_alert(
+                    source_ip=src_ip,
+                    destination_ip=dst or "0.0.0.0",
+                    reason=(
+                        f"High-volume source {src_ip}: {rate:.0f} connections/s "
+                        f"(threshold {self.ddos_src_pps_threshold}/s)"
+                    ),
+                    confidence=0.88,
+                    dedup_key=f"src_pps:{src_ip}",
+                )
     
     def _detect_protocol_anomalies(self) -> None:
         """Detect protocol anomalies"""
@@ -672,7 +822,24 @@ class RealTimeAnalyzer:
         
         for flow_key in old_flows:
             del self.active_flows[flow_key]
-        
+            self.flow_last_detected_at.pop(flow_key, None)
+
+        stale_dst = [
+            ip for ip, times in self.dst_packet_counter.items()
+            if not times or (current_time - times[-1]).total_seconds() > 120
+        ]
+        for ip in stale_dst:
+            self.dst_packet_counter.pop(ip, None)
+            self.dst_src_counter.pop(ip, None)
+            self.dst_src_reset_at.pop(ip, None)
+
+        stale_flood_keys = [
+            k for k, t in self._flood_alert_last_at.items()
+            if (current_time - t).total_seconds() > 600
+        ]
+        for k in stale_flood_keys:
+            del self._flood_alert_last_at[k]
+
         # Clean up old failed login attempts
         for source_ip in list(self.failed_login_tracker.keys()):
             self.failed_login_tracker[source_ip] = [

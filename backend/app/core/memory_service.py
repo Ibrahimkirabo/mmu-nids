@@ -13,6 +13,7 @@ import logging
 from .schemas import Alert, AlertStatusUpdate, FeedbackRequest, SimulateRequest, SuricataIngestRequest, TrafficSample, Incident, IncidentResolution
 from .alert_lifecycle import AlertLifecycleManager
 from .prevention_service import get_prevention_service
+from . import detection_policy
 
 logger = logging.getLogger(__name__)
 
@@ -135,14 +136,7 @@ class InMemoryNIDSService:
         vector = self._vectorize(sample)
         ml_score = self._predict_with_model(vector)
         sig_score, sig_reason = self._signature_score(sample)
-        hybrid_score = min(1.0, 0.7 * ml_score + 0.3 * sig_score)
-
-        if hybrid_score >= 0.12:
-            label = "attack"
-        elif hybrid_score >= 0.04:
-            label = "suspicious"
-        else:
-            label = "benign"
+        label, hybrid_score = detection_policy.classify_traffic(ml_score, sig_score, sig_reason)
 
         # Create alert
         alert = Alert(
@@ -151,7 +145,7 @@ class InMemoryNIDSService:
             source_ip=source_ip_override or "10.10.0.10",
             destination_ip=destination_ip_override or f"10.10.1.{(sample.dst_port % 200) + 1}",
             classification=label,
-            severity=self._severity(hybrid_score),
+            severity=detection_policy.severity_from_score(hybrid_score, label),
             confidence=round(hybrid_score, 3),
             reason=self._human_reason(sample, sig_reason, ml_score, self.use_nsl_kdd_model)
         )
@@ -287,6 +281,7 @@ class InMemoryNIDSService:
         confidence: float,
         reason: str,
         status: str = "new",
+        dedup_policy: str = "flood",
     ) -> Optional[Alert]:
         """Ingest externally detected alerts (e.g. realtime analyzer heuristics) into the main feed."""
         alert = Alert(
@@ -300,7 +295,9 @@ class InMemoryNIDSService:
             reason=reason,
             status=status,
         )
-        processed_alert, incident = self.lifecycle_manager.process_alert(alert)
+        processed_alert, incident = self.lifecycle_manager.process_alert(
+            alert, dedup_policy=dedup_policy
+        )
         if processed_alert is None:
             return None
 

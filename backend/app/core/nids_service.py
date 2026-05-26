@@ -12,6 +12,7 @@ from sklearn.ensemble import RandomForestClassifier
 from .schemas import Alert, AlertStatusUpdate, FeedbackRequest, SimulateRequest, SuricataIngestRequest, TrafficSample, Incident, IncidentResolution
 from .feature_engineering import NSLKDDFeatureEngineer
 from .alert_lifecycle import AlertLifecycleManager
+from . import detection_policy
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -89,50 +90,11 @@ class NIDSService:
 
     @staticmethod
     def _signature_score(sample: TrafficSample) -> tuple[float, str]:
-        score = 0.0
-        reasons: list[str] = []
-        risky_ports = {21, 23, 445, 3389}
-
-        if sample.dst_port in risky_ports and sample.syn_flag == 1:
-            score += 0.35
-            reasons.append(f"risky_port_{sample.dst_port}")
-        if sample.failed_logins >= 5:
-            score += 0.30
-            reasons.append("bruteforce_pattern")
-        if sample.connection_rate >= 700:
-            score += 0.25
-            reasons.append("high_connection_rate")
-        # Add scoring for common attack ports regardless of SYN flag
-        if sample.dst_port in risky_ports:
-            score += 0.15
-            reasons.append(f"risky_service_{sample.dst_port}")
-
-        return min(score, 0.95), ",".join(reasons) if reasons else "no_signature_hit"
+        return detection_policy.signature_score(sample)
 
     @staticmethod
     def _human_reason(sample: TrafficSample, sig_reason: str, ml_score: float, use_nsl_kdd_model: bool) -> str:
-        """Convert model/signature output into analyst-friendly explanation."""
-        parts: list[str] = []
-        signatures = [s.strip() for s in sig_reason.split(",") if s.strip() and s.strip() != "no_signature_hit"]
-
-        for item in signatures:
-            if item.startswith("risky_port_"):
-                port = item.replace("risky_port_", "")
-                parts.append(f"Detected SYN traffic targeting high-risk port {port}.")
-            elif item.startswith("risky_service_"):
-                port = item.replace("risky_service_", "")
-                parts.append(f"Connection involves commonly abused service port {port}.")
-            elif item == "bruteforce_pattern":
-                parts.append("Multiple failed authentication attempts suggest brute-force behavior.")
-            elif item == "high_connection_rate":
-                parts.append("Connection rate is unusually high for normal user traffic.")
-
-        if not parts:
-            parts.append("Traffic pattern appears atypical based on model analysis.")
-
-        model_name = "NSL-KDD model" if use_nsl_kdd_model else "seed model"
-        parts.append(f"{model_name} confidence score: {ml_score:.2f}.")
-        return " ".join(parts)
+        return detection_policy.human_reason(sample, sig_reason, ml_score, use_nsl_kdd_model)
 
     def _load_or_train_model(self) -> None:
         if MODEL_PATH.exists():
@@ -147,14 +109,8 @@ class NIDSService:
         joblib.dump(self.model, MODEL_PATH)
 
     @staticmethod
-    def _severity(hybrid_score: float) -> str:
-        if hybrid_score >= 0.9:
-            return "critical"
-        if hybrid_score >= 0.75:
-            return "high"
-        if hybrid_score >= 0.5:
-            return "medium"
-        return "low"
+    def _severity(hybrid_score: float, classification: str = "attack") -> str:
+        return detection_policy.severity_from_score(hybrid_score, classification)  # type: ignore[arg-type]
 
     def analyze(
         self,
@@ -166,14 +122,7 @@ class NIDSService:
         vector = self._vectorize(sample)
         ml_score = self._predict_with_model(vector)
         sig_score, sig_reason = self._signature_score(sample)
-        hybrid_score = min(1.0, 0.7 * ml_score + 0.3 * sig_score)
-
-        if hybrid_score >= 0.75:
-            label = "attack"
-        elif hybrid_score >= 0.45:
-            label = "suspicious"
-        else:
-            label = "benign"
+        label, hybrid_score = detection_policy.classify_traffic(ml_score, sig_score, sig_reason)
 
         alert = Alert(
             id=self.next_id,
@@ -182,7 +131,7 @@ class NIDSService:
             destination_ip=destination_ip_override
             or f"10.10.1.{(sample.dst_port % 200) + 1}",
             classification=label,  # type: ignore[arg-type]
-            severity=self._severity(hybrid_score),  # type: ignore[arg-type]
+            severity=self._severity(hybrid_score, label),  # type: ignore[arg-type]
             confidence=round(hybrid_score, 3),
             reason=self._human_reason(sample, sig_reason, ml_score, self.use_nsl_kdd_model),
         )

@@ -47,6 +47,7 @@ class AlertPattern:
     destination_ip: str
     alert_type: str
     signature_id: Optional[int] = None
+    time_bucket: Optional[str] = None
     
     def get_dedup_key(self) -> str:
         """Generate deduplication key for this pattern."""
@@ -57,6 +58,8 @@ class AlertPattern:
         ]
         if self.signature_id:
             key_parts.append(str(self.signature_id))
+        if self.time_bucket:
+            key_parts.append(self.time_bucket)
         
         return hashlib.md5("|".join(key_parts).encode()).hexdigest()
 
@@ -92,13 +95,23 @@ class AlertLifecycleManager:
             "persistence": {"persistence", "backdoor", "implant"}
         }
     
-    def process_alert(self, alert: Alert) -> Tuple[Alert, Optional[Incident]]:
+    def process_alert(
+        self,
+        alert: Alert,
+        *,
+        dedup_policy: str = "default",
+    ) -> Tuple[Alert, Optional[Incident]]:
         """
         Process a new alert through the lifecycle management pipeline.
         Returns (processed_alert, incident) where incident may be None if no correlation.
+
+        dedup_policy:
+          - default: 60s window, bucketed keys for attack/suspicious (re-alert ~every 30s)
+          - flood: 8s window for volume/heuristic alerts
+          - none: no deduplication
         """
         # Step 1: Deduplication
-        dedup_result = self._deduplicate_alert(alert)
+        dedup_result = self._deduplicate_alert(alert, dedup_policy=dedup_policy)
         if dedup_result is None:
             # Alert was deduplicated (suppressed)
             return None, None
@@ -111,28 +124,41 @@ class AlertLifecycleManager:
         
         return scored_alert, incident
     
-    def _deduplicate_alert(self, alert: Alert) -> Optional[Alert]:
+    def _deduplicate_alert(self, alert: Alert, *, dedup_policy: str = "default") -> Optional[Alert]:
         """
         Apply deduplication logic to prevent alert floods.
         Returns None if alert should be suppressed, otherwise returns the alert.
         """
+        if dedup_policy == "none":
+            return alert
+
+        current_time = datetime.now(timezone.utc)
+        window = self.dedup_window_seconds
+        if dedup_policy == "flood":
+            window = 8
+
+        time_bucket: Optional[str] = None
+        if dedup_policy == "default" and alert.classification in ("attack", "suspicious"):
+            # Re-allow alerts for the same pattern every ~30s during sustained attacks
+            time_bucket = str(int(current_time.timestamp()) // 30)
+
         # Create alert pattern for deduplication
         pattern = AlertPattern(
             source_ip=alert.source_ip,
             destination_ip=alert.destination_ip,
             alert_type=alert.classification,
-            signature_id=self._extract_signature_id(alert)
+            signature_id=self._extract_signature_id(alert),
+            time_bucket=time_bucket,
         )
         
         dedup_key = pattern.get_dedup_key()
-        current_time = datetime.now(timezone.utc)
         
         # Check if we've seen this pattern recently
         if dedup_key in self.dedup_cache:
             last_seen = self.dedup_cache[dedup_key]
             time_diff = (current_time - last_seen).total_seconds()
             
-            if time_diff < self.dedup_window_seconds:
+            if time_diff < window:
                 # Suppress duplicate alert
                 logger.debug(f"Suppressed duplicate alert: {dedup_key} (seen {time_diff}s ago)")
                 return None
