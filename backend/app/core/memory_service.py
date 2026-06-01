@@ -138,6 +138,10 @@ class InMemoryNIDSService:
         sig_score, sig_reason = self._signature_score(sample)
         label, hybrid_score = detection_policy.classify_traffic(ml_score, sig_score, sig_reason)
 
+        # Do not persist or surface benign traffic on busy mirror links
+        if label == "benign":
+            return None
+
         # Create alert
         alert = Alert(
             id=self.next_id,

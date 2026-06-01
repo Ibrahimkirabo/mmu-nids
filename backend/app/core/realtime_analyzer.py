@@ -56,12 +56,12 @@ class RealTimeAnalyzer:
         self.network_manager = get_network_manager()
         self.core_service = get_memory_service()
         
-        # Rate-based flood / DDoS thresholds (per-second windows)
-        self.ddos_src_pps_threshold = 35
-        self.ddos_dst_pps_threshold = 120
-        self.ddos_dst_unique_src_threshold = 20
-        self.ddos_flow_pps_threshold = 80
-        self.scan_threshold = 10
+        # Rate-based flood / DDoS thresholds (per-second windows; tuned for SPAN noise)
+        self.ddos_src_pps_threshold = 120
+        self.ddos_dst_pps_threshold = 600
+        self.ddos_dst_unique_src_threshold = 80
+        self.ddos_flow_pps_threshold = 300
+        self.scan_threshold = 25
         self.brute_force_threshold = 5
 
         # Traffic tracking
@@ -428,15 +428,13 @@ class RealTimeAnalyzer:
         """Convert live flows into TrafficSample and run backend detection."""
         now = datetime.now()
         last = self.flow_last_detected_at.get(flow_key)
-        if last and (now - last).total_seconds() < 0.8:
+        if last and (now - last).total_seconds() < 2.0:
             return
 
+        # Only use real failed-login signals from DPI/payload — not packet counts on SSH
         failed_logins = 0
-        if flow.destination_port in (22, 3389, 21):
-            failed_logins = min(flow.packets_sent // 3, 30)
         src_rate = float(self.connection_rates.get(flow.source_ip, 0.0))
-        syn_rate = float(len(self.syn_src_counter.get(flow.source_ip, [])))
-        connection_rate = min(max(src_rate, syn_rate), 10000.0)
+        connection_rate = min(src_rate, 10000.0)
         mean_packet_size = max(40, flow.bytes_sent // max(flow.packets_sent, 1))
         sample = TrafficSample(
             packet_size=max(40, min(mean_packet_size, 65535)),
@@ -579,7 +577,7 @@ class RealTimeAnalyzer:
             self.dst_src_reset_at[dst_ip] = now
         self.dst_src_counter[dst_ip].add(src_ip)
 
-    def _should_emit_flood_alert(self, key: str, cooldown_seconds: float = 8.0) -> bool:
+    def _should_emit_flood_alert(self, key: str, cooldown_seconds: float = 45.0) -> bool:
         now = datetime.now()
         last = self._flood_alert_last_at.get(key)
         if last and (now - last).total_seconds() < cooldown_seconds:
@@ -637,9 +635,6 @@ class RealTimeAnalyzer:
                 )
 
             self._check_port_scanning(flow.source_ip, flow.destination_port, current_time)
-
-            if flow.destination_port in (22, 3389, 1433, 3306):
-                self._check_brute_force(flow.source_ip, flow.destination_port, current_time)
     
     def _detect_anomalies(self) -> None:
         """Detect various types of anomalies"""
@@ -773,7 +768,7 @@ class RealTimeAnalyzer:
                     confidence=0.94,
                     dedup_key=f"dst_pps:{dst_ip}",
                 )
-            elif unique_src >= self.ddos_dst_unique_src_threshold and dst_pps >= 40:
+            elif unique_src >= self.ddos_dst_unique_src_threshold and dst_pps >= 250:
                 self._emit_volume_alert(
                     source_ip="0.0.0.0",
                     destination_ip=dst_ip,

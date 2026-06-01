@@ -62,6 +62,9 @@ class DatabaseNIDSService:
         sig_score, sig_reason = self._signature_score(sample)
         label, hybrid_score = detection_policy.classify_traffic(ml_score, sig_score, sig_reason)
 
+        if label == "benign":
+            return None
+
         # Create alert object
         alert_data = {
             "source_ip": source_ip_override or "10.10.0.10",

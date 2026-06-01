@@ -1,7 +1,8 @@
 """
 Shared hybrid detection policy: signatures + ML scoring + classification.
 
-Tuned to minimize false negatives on floods, scans, and brute-force patterns.
+Balanced to limit false positives on busy SPAN/mirror links while still
+catching floods, scans, and brute-force patterns.
 """
 
 from __future__ import annotations
@@ -12,104 +13,104 @@ from .schemas import TrafficSample
 
 Classification = Literal["benign", "suspicious", "attack"]
 
-# Web / flood-facing ports
 _WEB_PORTS = {80, 443, 8080, 8443, 8000, 8888}
 _AMPLIFICATION_PORTS = {53, 123, 19, 1900, 11211}
 _RISKY_PORTS = {21, 23, 445, 3389, 135, 139, 1433, 3306, 5900}
 
 
 def hybrid_score(ml_score: float, sig_score: float) -> float:
-    return min(1.0, 0.55 * ml_score + 0.45 * sig_score)
+    return min(1.0, 0.70 * ml_score + 0.30 * sig_score)
+
+
+def _count_signature_hits(sig_reason: str) -> int:
+    if not sig_reason or sig_reason == "no_signature_hit":
+        return 0
+    return len([s for s in sig_reason.split(",") if s.strip()])
 
 
 def signature_score(sample: TrafficSample) -> tuple[float, str]:
-    """Rule-based score; any non-trivial hit should contribute to alerting."""
+    """Rule-based score; strong indicators only (avoid stacking weak rules)."""
     score = 0.0
     reasons: list[str] = []
 
     port = sample.dst_port
     rate = sample.connection_rate
     syn = sample.syn_flag == 1
-    small_pkt = sample.packet_size <= 120
+    small_pkt = sample.packet_size <= 100
 
     if port in _RISKY_PORTS and syn:
-        score += 0.30
+        score += 0.35
         reasons.append(f"risky_port_{port}")
-    if port in _RISKY_PORTS:
-        score += 0.12
-        reasons.append(f"risky_service_{port}")
 
-    if sample.failed_logins >= 3:
-        score += 0.22
-        reasons.append("bruteforce_pattern")
     if sample.failed_logins >= 5:
-        score += 0.12
-        reasons.append("bruteforce_escalation")
+        score += 0.35
+        reasons.append("bruteforce_pattern")
+    elif sample.failed_logins >= 3:
+        score += 0.18
+        reasons.append("bruteforce_suspected")
 
-    if rate >= 50:
-        score += 0.12
-        reasons.append("elevated_connection_rate")
-    if rate >= 150:
+    if rate >= 500:
+        score += 0.28
+        reasons.append("very_high_connection_rate")
+    elif rate >= 250:
         score += 0.18
         reasons.append("high_connection_rate")
-    if rate >= 400:
-        score += 0.15
-        reasons.append("very_high_connection_rate")
 
-    if syn and rate >= 40:
-        score += 0.18
+    # SYN flood: need high rate AND small packets (typical flood fingerprint)
+    if syn and rate >= 120 and small_pkt:
+        score += 0.25
         reasons.append("syn_flood_pattern")
-    if syn and small_pkt:
-        score += 0.14
-        reasons.append("small_packet_syn")
-    if syn and port in _WEB_PORTS and rate >= 30:
-        score += 0.16
+    elif syn and rate >= 200 and port in _WEB_PORTS:
+        score += 0.20
         reasons.append("web_syn_flood")
 
-    if port in _WEB_PORTS and rate >= 80:
-        score += 0.12
-        reasons.append("web_target_high_rate")
-    if port in _AMPLIFICATION_PORTS and rate >= 60:
-        score += 0.18
+    if port in _AMPLIFICATION_PORTS and rate >= 200:
+        score += 0.22
         reasons.append("amplification_pattern")
 
-    if sample.packet_size >= 1400 and rate >= 100:
-        score += 0.10
-        reasons.append("large_packet_flood")
+    if port in _WEB_PORTS and rate >= 300 and not syn:
+        score += 0.12
+        reasons.append("web_target_high_rate")
 
-    return min(score, 0.98), ",".join(reasons) if reasons else "no_signature_hit"
+    return min(score, 0.95), ",".join(reasons) if reasons else "no_signature_hit"
 
 
 def classify_traffic(ml_score: float, sig_score: float, sig_reason: str) -> Tuple[Classification, float]:
     """
     Map ML + signature scores to classification.
 
-    Policy: any signature hit is at least suspicious; stronger signals are attacks.
+    Requires stronger combined evidence than the previous aggressive policy.
     """
     h = hybrid_score(ml_score, sig_score)
-    has_sig = sig_reason != "no_signature_hit"
+    hits = _count_signature_hits(sig_reason)
 
-    if has_sig and (sig_score >= 0.35 or h >= 0.28):
+    # Strong signature + ML agreement
+    if sig_score >= 0.45 and (ml_score >= 0.35 or hits >= 2):
         return "attack", h
-    if has_sig and sig_score >= 0.18:
+    if h >= 0.72:
         return "attack", h
-    if h >= 0.32 or (has_sig and h >= 0.15):
+    if ml_score >= 0.65 and sig_score >= 0.20:
         return "attack", h
-    if has_sig or h >= 0.10 or ml_score >= 0.20:
+
+    # Suspicious tier — not attack
+    if h >= 0.48:
         return "suspicious", h
-    if h >= 0.04:
+    if sig_score >= 0.30 and ml_score >= 0.20:
         return "suspicious", h
+    if sig_score >= 0.22 and hits >= 2:
+        return "suspicious", h
+
     return "benign", h
 
 
 def severity_from_score(hybrid: float, classification: Classification) -> str:
     if classification == "benign":
         return "low"
-    if hybrid >= 0.85 or (classification == "attack" and hybrid >= 0.55):
+    if hybrid >= 0.88:
         return "critical"
-    if hybrid >= 0.55 or classification == "attack":
+    if hybrid >= 0.70 or classification == "attack":
         return "high"
-    if hybrid >= 0.25:
+    if hybrid >= 0.45:
         return "medium"
     return "low"
 
@@ -125,16 +126,13 @@ def human_reason(
 
     reason_map = {
         "bruteforce_pattern": "Multiple failed authentication attempts suggest brute-force behavior.",
-        "bruteforce_escalation": "Sustained authentication failures indicate an active brute-force attempt.",
-        "elevated_connection_rate": "Connection rate exceeds typical baseline for this service.",
+        "bruteforce_suspected": "Some failed authentication activity detected on a sensitive service.",
         "high_connection_rate": "Connection rate is unusually high for normal user traffic.",
         "very_high_connection_rate": "Very high connection rate consistent with flooding or DDoS.",
-        "syn_flood_pattern": "High SYN rate suggests a SYN flood or connection exhaustion attempt.",
-        "small_packet_syn": "Small SYN packets are consistent with stealth or flood tooling.",
+        "syn_flood_pattern": "High-rate small SYN packets suggest a SYN flood or connection exhaustion attempt.",
         "web_syn_flood": "SYN traffic targeting web ports at high rate may indicate HTTP/HTTPS flooding.",
-        "web_target_high_rate": "High request rate to a web service may indicate application-layer DDoS.",
+        "web_target_high_rate": "High request rate to a web service may indicate application-layer abuse.",
         "amplification_pattern": "Traffic pattern may indicate UDP/DNS amplification abuse.",
-        "large_packet_flood": "Large packets at high rate may indicate a volumetric flood.",
     }
 
     for item in signatures:
@@ -143,9 +141,6 @@ def human_reason(
         elif item.startswith("risky_port_"):
             port = item.replace("risky_port_", "")
             parts.append(f"Detected SYN traffic targeting high-risk port {port}.")
-        elif item.startswith("risky_service_"):
-            port = item.replace("risky_service_", "")
-            parts.append(f"Connection involves commonly abused service port {port}.")
 
     if not parts:
         parts.append("Traffic pattern appears atypical based on model analysis.")

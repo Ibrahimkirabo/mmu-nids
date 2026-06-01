@@ -555,12 +555,7 @@ export default function App() {
   }, [alerts])
   const notificationHistory = useMemo(() => {
     return alerts
-      .filter(
-        (a) =>
-          a.classification === 'attack' ||
-          a.classification === 'suspicious' ||
-          (a.classification === 'benign' && a.confidence >= 0.08)
-      )
+      .filter((a) => a.classification === 'attack' || a.classification === 'suspicious')
       .slice(0, 40)
       .map((a) => ({
         id: a.id,
